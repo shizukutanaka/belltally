@@ -67,7 +67,25 @@ func (s *Store) Load() (*Book, error) {
 	if f.Book == nil {
 		return &Book{}, nil
 	}
+	for i, e := range f.Book.Entries {
+		if err := validateEntry(i, e); err != nil {
+			return nil, err
+		}
+	}
 	return f.Book, nil
+}
+
+func validateEntry(i int, e Entry) error {
+	if e.Company < 1 || e.Company > 99 {
+		return fmt.Errorf("data file is corrupted: entries[%d] has company %d, want 1..99", i, e.Company)
+	}
+	if e.PointsHalf < 1 {
+		return fmt.Errorf("data file is corrupted: entries[%d] has points_half %d, want at least 1", i, e.PointsHalf)
+	}
+	if e.Count < 0 {
+		return fmt.Errorf("data file is corrupted: entries[%d] has count %d, want non-negative", i, e.Count)
+	}
+	return nil
 }
 
 // Save writes the book atomically (temp file + rename), so a crash or

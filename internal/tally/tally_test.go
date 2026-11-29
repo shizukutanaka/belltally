@@ -1,6 +1,7 @@
 package tally
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -212,5 +213,51 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	if got := back.CountOf(4, 3); got != 5 {
 		t.Errorf("after round trip CountOf(4, 3) = %d, want 5", got)
+	}
+}
+
+func TestStoreLoadRejectsInvalidEntries(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"negative count", `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":-5}]}}`},
+		{"zero points half", `{"version":1,"book":{"entries":[{"company":7,"points_half":0,"count":1}]}}`},
+		{"negative points half", `{"version":1,"book":{"entries":[{"company":7,"points_half":-2,"count":1}]}}`},
+		{"company too small", `{"version":1,"book":{"entries":[{"company":0,"points_half":2,"count":1}]}}`},
+		{"company too large", `{"version":1,"book":{"entries":[{"company":250,"points_half":2,"count":1}]}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := st.Load()
+			if err == nil {
+				t.Fatal("Load succeeded, want corrupted data error")
+			}
+			if !strings.Contains(err.Error(), "data file is corrupted") {
+				t.Errorf("Load error = %q, want data file corruption error", err)
+			}
+		})
+	}
+}
+
+func TestStoreLoadAcceptsValidEntries(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[{"company":7,"points_half":1,"count":2},{"company":99,"points_half":198,"count":1}]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.CountOf(7, 0.5); got != 2 {
+		t.Errorf("CountOf(7, 0.5) = %d, want 2", got)
+	}
+	if got := b.CountOf(99, 99); got != 1 {
+		t.Errorf("CountOf(99, 99) = %d, want 1", got)
 	}
 }
