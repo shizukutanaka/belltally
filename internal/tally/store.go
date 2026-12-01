@@ -72,7 +72,30 @@ func (s *Store) Load() (*Book, error) {
 			return nil, err
 		}
 	}
+	f.Book.Entries = normalizeEntries(f.Book.Entries)
 	return f.Book, nil
+}
+
+// normalizeEntries folds every entry through the consolidation rules
+// and merges duplicate piles, so a hand-edited or otherwise drifting
+// data file is read back as the same keyed set Add would have built.
+// Company numbers are canonicalised (20 -> 21, 46 -> 4); entries that
+// then share the same (company, point value) key are summed into one,
+// keeping the position of the key's first occurrence.
+func normalizeEntries(entries []Entry) []Entry {
+	var out []Entry
+	seen := make(map[[2]int]int, len(entries))
+	for _, e := range entries {
+		e.Company = Canonical(e.Company)
+		key := [2]int{e.Company, e.PointsHalf}
+		if i, ok := seen[key]; ok {
+			out[i].Count += e.Count
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, e)
+	}
+	return out
 }
 
 func validateEntry(i int, e Entry) error {
