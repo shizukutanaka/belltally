@@ -261,3 +261,125 @@ func TestStoreLoadAcceptsValidEntries(t *testing.T) {
 		t.Errorf("CountOf(99, 99) = %d, want 1", got)
 	}
 }
+
+func TestStoreLoadMergesDuplicateEntries(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[
+		{"company":7,"points_half":2,"count":3},
+		{"company":9,"points_half":1,"count":1},
+		{"company":7,"points_half":2,"count":4}
+	]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.CountOf(7, 1); got != 7 {
+		t.Errorf("CountOf(7, 1) = %d, want 7 (3+4 merged)", got)
+	}
+	if len(b.Entries) != 2 {
+		t.Errorf("entries = %+v, want 2 entries after merge", b.Entries)
+	}
+	if s := b.Summarize(); s.TotalCount != 8 {
+		t.Errorf("TotalCount = %d, want 8 (7+1)", s.TotalCount)
+	}
+	// Order: key's first occurrence is preserved.
+	if b.Entries[0].Company != 7 || b.Entries[1].Company != 9 {
+		t.Errorf("first-occurrence order not preserved: %+v", b.Entries)
+	}
+}
+
+func TestStoreLoadCanonicalizesMergedCompanies(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[{"company":20,"points_half":2,"count":7}]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.CountOf(21, 1); got != 7 {
+		t.Errorf("CountOf(21, 1) = %d, want 7 (20 canonicalised to 21)", got)
+	}
+	if got := b.CountOf(20, 1); got != 7 {
+		t.Errorf("CountOf(20, 1) = %d, want 7", got)
+	}
+	if len(b.Entries) != 1 || b.Entries[0].Company != 21 {
+		t.Errorf("entries = %+v, want single entry under company 21", b.Entries)
+	}
+}
+
+func TestStoreLoadMergesAcrossCanonicalisation(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[
+		{"company":20,"points_half":2,"count":2},
+		{"company":21,"points_half":2,"count":3},
+		{"company":46,"points_half":1,"count":1},
+		{"company":4,"points_half":1,"count":5}
+	]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.CountOf(21, 1); got != 5 {
+		t.Errorf("CountOf(21, 1) = %d, want 5 (20+21 same key)", got)
+	}
+	if got := b.CountOf(4, 0.5); got != 6 {
+		t.Errorf("CountOf(4, 0.5) = %d, want 6 (46+4 same key)", got)
+	}
+	if len(b.Entries) != 2 {
+		t.Errorf("entries = %+v, want 2 entries after merging", b.Entries)
+	}
+	for _, e := range b.Entries {
+		if e.Company != Canonical(e.Company) {
+			t.Errorf("entry %+v not stored canonical", e)
+		}
+	}
+}
+
+func TestStoreLoadNegativeDeltaUsesMergedTotal(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[
+		{"company":7,"points_half":2,"count":3},
+		{"company":7,"points_half":2,"count":4}
+	]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 7 marks in total across the merged pile, so removing 5 must succeed.
+	if err := b.Add(7, 1, -5); err != nil {
+		t.Errorf("Add(-5) on merged 3+4 pile failed: %v", err)
+	}
+	if got := b.CountOf(7, 1); got != 2 {
+		t.Errorf("CountOf(7, 1) after -5 = %d, want 2", got)
+	}
+}
+
+func TestStoreLoadSingleEntryUnchanged(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":5}]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Entries) != 1 {
+		t.Fatalf("entries = %+v, want 1 entry", b.Entries)
+	}
+	e := b.Entries[0]
+	if e.Company != 7 || e.PointsHalf != 2 || e.Count != 5 {
+		t.Errorf("entry = %+v, want company 7, points_half 2, count 5 unchanged", e)
+	}
+}
