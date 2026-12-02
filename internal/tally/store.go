@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 )
@@ -72,7 +73,11 @@ func (s *Store) Load() (*Book, error) {
 			return nil, err
 		}
 	}
-	f.Book.Entries = normalizeEntries(f.Book.Entries)
+	entries, err := normalizeEntries(f.Book.Entries)
+	if err != nil {
+		return nil, err
+	}
+	f.Book.Entries = entries
 	return f.Book, nil
 }
 
@@ -81,21 +86,28 @@ func (s *Store) Load() (*Book, error) {
 // data file is read back as the same keyed set Add would have built.
 // Company numbers are canonicalised (20 -> 21, 46 -> 4); entries that
 // then share the same (company, point value) key are summed into one,
-// keeping the position of the key's first occurrence.
-func normalizeEntries(entries []Entry) []Entry {
+// keeping the position of the key's first occurrence. A merge whose
+// summed count would overflow is rejected as corrupted instead of
+// wrapping to a negative count: the wrapped value would tally as a
+// negative total and, once saved back, fail validation on the next
+// Load and make the whole file unreadable.
+func normalizeEntries(entries []Entry) ([]Entry, error) {
 	var out []Entry
 	seen := make(map[[2]int]int, len(entries))
 	for _, e := range entries {
 		e.Company = Canonical(e.Company)
 		key := [2]int{e.Company, e.PointsHalf}
 		if i, ok := seen[key]; ok {
+			if out[i].Count > math.MaxInt-e.Count {
+				return nil, fmt.Errorf("data file is corrupted: merged count for company %d at %s points overflows", e.Company, FormatPoints(e.PointsHalf))
+			}
 			out[i].Count += e.Count
 			continue
 		}
 		seen[key] = len(out)
 		out = append(out, e)
 	}
-	return out
+	return out, nil
 }
 
 func validateEntry(i int, e Entry) error {

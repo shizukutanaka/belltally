@@ -291,6 +291,24 @@ func TestStoreLoadMergesDuplicateEntries(t *testing.T) {
 	}
 }
 
+func TestStoreLoadRejectsMergingOverflow(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := `{"version":1,"book":{"entries":[
+		{"company":7,"points_half":2,"count":9223372036854775807},
+		{"company":7,"points_half":2,"count":9223372036854775807}
+	]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Each count alone passes validation, but the merged sum would
+	// wrap to a negative count. Load must reject the file up front
+	// instead of tallying a negative total and persisting a wrapped
+	// value that the next Load would refuse as corrupted.
+	if _, err := st.Load(); err == nil {
+		t.Fatal("Load accepted entries whose merged count overflows")
+	}
+}
+
 func TestStoreLoadCanonicalizesMergedCompanies(t *testing.T) {
 	st := &Store{Path: t.TempDir() + "/belltally.json"}
 	raw := `{"version":1,"book":{"entries":[{"company":20,"points_half":2,"count":7}]}}`
