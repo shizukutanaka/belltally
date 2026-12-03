@@ -110,6 +110,19 @@ func normalizeEntries(entries []Entry) ([]Entry, error) {
 	return out, nil
 }
 
+// Upper bounds for a single entry. Real Bellmarks are worth at most a
+// few tens of points and even a lifetime of collecting stays well
+// below a million marks of one kind, so these caps never reject
+// legitimate data. They exist so that the per-entry product
+// PointsHalf*Count computed in Summarize, ExportCSV and main can never
+// overflow int64: at most 1e6 * 1e9 = 1e15 half-points per entry,
+// which leaves headroom for thousands of entries to be summed into
+// the totals (max int64 is ~9.2e18).
+const (
+	maxPointsHalf = 1_000_000 // 500,000 points; real marks are <= ~50
+	maxCount      = 1_000_000_000
+)
+
 func validateEntry(i int, e Entry) error {
 	if e.Company < 1 || e.Company > 99 {
 		return fmt.Errorf("data file is corrupted: entries[%d] has company %d, want 1..99", i, e.Company)
@@ -117,8 +130,14 @@ func validateEntry(i int, e Entry) error {
 	if e.PointsHalf < 1 {
 		return fmt.Errorf("data file is corrupted: entries[%d] has points_half %d, want at least 1", i, e.PointsHalf)
 	}
+	if e.PointsHalf > maxPointsHalf {
+		return fmt.Errorf("data file is corrupted: entries[%d] has points_half %d, want at most %d", i, e.PointsHalf, maxPointsHalf)
+	}
 	if e.Count < 0 {
 		return fmt.Errorf("data file is corrupted: entries[%d] has count %d, want non-negative", i, e.Count)
+	}
+	if e.Count > maxCount {
+		return fmt.Errorf("data file is corrupted: entries[%d] has count %d, want at most %d", i, e.Count, maxCount)
 	}
 	return nil
 }

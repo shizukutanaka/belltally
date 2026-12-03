@@ -401,3 +401,56 @@ func TestStoreLoadSingleEntryUnchanged(t *testing.T) {
 		t.Errorf("entry = %+v, want company 7, points_half 2, count 5 unchanged", e)
 	}
 }
+
+func TestStoreLoadRejectsOverflowingValues(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"max int points_half", `{"version":1,"book":{"entries":[{"company":7,"points_half":9223372036854775807,"count":1}]}}`},
+		{"max int count", `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":9223372036854775807}]}}`},
+		{"both max int", `{"version":1,"book":{"entries":[{"company":7,"points_half":9223372036854775807,"count":9223372036854775807}]}}`},
+		{"points_half just over cap", `{"version":1,"book":{"entries":[{"company":7,"points_half":1000001,"count":1}]}}`},
+		{"count just over cap", `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":1000000001}]}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// PointsHalf*Count this large would overflow int64 in
+			// Summarize/ExportCSV/main, so Load must refuse the file.
+			_, err := st.Load()
+			if err == nil {
+				t.Fatal("Load succeeded, want corrupted data error")
+			}
+			if !strings.Contains(err.Error(), "data file is corrupted") {
+				t.Errorf("Load error = %q, want data file corruption error", err)
+			}
+		})
+	}
+}
+
+func TestStoreLoadAcceptsLargeValidEntries(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	// At the caps: 1,000,000 half-points x 1,000,000,000 marks is far
+	// beyond any real collection but must still load and tally exactly:
+	// the product 1e15 fits comfortably in int64.
+	raw := `{"version":1,"book":{"entries":[{"company":7,"points_half":1000000,"count":1000000000},{"company":9,"points_half":2,"count":5}]}}`
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := b.Summarize()
+	want := 1000000*1000000000 + 2*5
+	if s.TotalPoints != want {
+		t.Errorf("TotalPoints = %d, want %d", s.TotalPoints, want)
+	}
+	if s.TotalCount != 1000000005 {
+		t.Errorf("TotalCount = %d, want 1000000005", s.TotalCount)
+	}
+}
