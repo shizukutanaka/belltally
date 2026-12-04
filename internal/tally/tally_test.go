@@ -261,3 +261,63 @@ func TestStoreLoadAcceptsValidEntries(t *testing.T) {
 		t.Errorf("CountOf(99, 99) = %d, want 1", got)
 	}
 }
+
+func TestExportCSVNeutralizesFormulaLikeCompanyNames(t *testing.T) {
+	original := byNumber[7]
+	defer func() { byNumber[7] = original }()
+
+	var b Book
+	if err := b.Add(7, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"=1+1", "+1+1", "-1+1", "@1+1", "  =1+1"} {
+		byNumber[7] = Company{Number: 7, Name: name}
+		out := string(ExportCSV(&b))
+		lines := strings.Split(out, "\n")
+		hasLine := func(want string) bool {
+			for _, line := range lines {
+				if strings.TrimRight(line, "\r") == want {
+					return true
+				}
+			}
+			return false
+		}
+		for _, want := range []string{
+			"7,'" + name + ",1,1,1",
+			"7,'" + name + ",1,1",
+		} {
+			if !hasLine(want) {
+				t.Errorf("CSV for company name %q lacks neutralized line %q\n---\n%s", name, want, out)
+			}
+		}
+	}
+}
+
+func TestStoreLoadRejectsUnsupportedOrMissingVersion(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"missing version", `{"book":{"entries":[]}}`},
+		{"explicit zero version", `{"version":0,"book":{"entries":[]}}`},
+		{"newer version", `{"version":2,"book":{"entries":[]}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := st.Load()
+			if err == nil {
+				t.Fatal("Load succeeded, want unsupported data file version error")
+			}
+			if !strings.Contains(err.Error(), "unsupported data file version") {
+				t.Errorf("Load error = %q, want unsupported data file version error", err)
+			}
+			if !strings.Contains(err.Error(), "version 1") {
+				t.Errorf("Load error = %q, want supported version in message", err)
+			}
+		})
+	}
+}

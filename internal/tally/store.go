@@ -15,6 +15,8 @@ type Store struct {
 	Path string // full path of the JSON data file
 }
 
+const currentFileVersion = 1
+
 type fileFormat struct {
 	Version int   `json:"version"`
 	Book    *Book `json:"book"`
@@ -64,6 +66,9 @@ func (s *Store) Load() (*Book, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("data file is corrupted: %w", err)
 	}
+	if f.Version != currentFileVersion {
+		return nil, fmt.Errorf("unsupported data file version %d: this version of BellTally supports version %d", f.Version, currentFileVersion)
+	}
 	if f.Book == nil {
 		return &Book{}, nil
 	}
@@ -91,7 +96,7 @@ func validateEntry(i int, e Entry) error {
 // Save writes the book atomically (temp file + rename), so a crash or
 // a power cut mid-write can never truncate the tally.
 func (s *Store) Save(b *Book) error {
-	raw, err := json.MarshalIndent(fileFormat{Version: 1, Book: b}, "", "  ")
+	raw, err := json.MarshalIndent(fileFormat{Version: currentFileVersion, Book: b}, "", "  ")
 	if err != nil {
 		return err
 	}
