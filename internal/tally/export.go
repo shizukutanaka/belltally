@@ -4,7 +4,24 @@ import (
 	"bytes"
 	"encoding/csv"
 	"strconv"
+	"strings"
 )
+
+// neutralizeCSVCell keeps a user-supplied cell from being read as a
+// formula when the CSV is opened in a spreadsheet: a cell whose first
+// non-blank character is one of = + - @ is prefixed with an
+// apostrophe, which spreadsheet apps treat as a text marker.
+func neutralizeCSVCell(s string) string {
+	t := strings.TrimLeft(s, " \t\r")
+	if t == "" {
+		return s
+	}
+	switch t[0] {
+	case '=', '+', '-', '@':
+		return "'" + s
+	}
+	return s
+}
 
 // ExportCSV renders the tally as one CSV file with two sections: the
 // per-company, per-point-value detail (for transcribing onto the
@@ -22,7 +39,7 @@ func ExportCSV(b *Book) []byte {
 		for _, r := range d.Rows {
 			_ = w.Write([]string{
 				strconv.Itoa(d.Company),
-				d.Name,
+				neutralizeCSVCell(d.Name),
 				FormatPoints(r.PointsHalf),
 				strconv.Itoa(r.Count),
 				FormatPoints(r.PointsHalf * r.Count),
@@ -35,7 +52,7 @@ func ExportCSV(b *Book) []byte {
 	for _, d := range s.Companies {
 		_ = w.Write([]string{
 			strconv.Itoa(d.Company),
-			d.Name,
+			neutralizeCSVCell(d.Name),
 			strconv.Itoa(d.TotalCount),
 			FormatPoints(d.TotalPoints),
 		})
