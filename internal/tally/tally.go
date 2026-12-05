@@ -63,6 +63,9 @@ func (b *Book) Add(company int, points float64, delta int) error {
 	if err != nil {
 		return err
 	}
+	if half > maxPointsHalf {
+		return fmt.Errorf("点数が上限（500,000点）を超えています。入力した点数を確認してください: %v", points)
+	}
 	if company < 1 || company > 99 {
 		return errors.New("企業番号は1〜99で指定してください")
 	}
@@ -72,16 +75,20 @@ func (b *Book) Add(company int, points float64, delta int) error {
 	if i >= 0 {
 		cur = b.Entries[i].Count
 	}
-	if cur+delta < 0 {
+	newCount := cur + delta
+	if newCount < 0 {
 		return fmt.Errorf("枚数がマイナスになります（現在 %d 枚）", cur)
+	}
+	if newCount > maxCount {
+		return fmt.Errorf("枚数が上限（1,000,000,000枚）を超えます。入力した枚数を確認してください（現在 %d 枚、加算 %+d 枚）", cur, delta)
 	}
 	switch {
 	case i < 0 && delta > 0:
 		b.Entries = append(b.Entries, Entry{Company: company, PointsHalf: half, Count: delta})
-	case i >= 0 && cur+delta == 0:
+	case i >= 0 && newCount == 0:
 		b.Entries = append(b.Entries[:i], b.Entries[i+1:]...)
 	case i >= 0:
-		b.Entries[i].Count = cur + delta
+		b.Entries[i].Count = newCount
 	}
 	return nil
 }

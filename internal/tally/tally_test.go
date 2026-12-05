@@ -2,6 +2,7 @@ package tally
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,85 @@ func TestCountNeverGoesNegative(t *testing.T) {
 	if s := b.Summarize(); s.TotalCount != 0 || len(s.Companies) != 0 {
 		t.Errorf("drained book summarized to %+v, want empty", s)
 	}
+}
+
+func TestAddRejectsPointsOverCap(t *testing.T) {
+	var b Book
+	if err := b.Add(7, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	before := append([]Entry(nil), b.Entries...)
+	err := b.Add(7, 500000.5, 1)
+	if err == nil {
+		t.Fatal("Add with points over cap succeeded, want error")
+	}
+	if !strings.Contains(err.Error(), "500,000点") {
+		t.Errorf("Add error = %q, want point cap in message", err)
+	}
+	if !reflect.DeepEqual(b.Entries, before) {
+		t.Errorf("entries changed to %+v, want unchanged %+v", b.Entries, before)
+	}
+}
+
+func TestAddAcceptsPointCapBoundary(t *testing.T) {
+	var b Book
+	if err := b.Add(7, 500000, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.CountOf(7, 500000); got != 1 {
+		t.Errorf("CountOf(7, 500000) = %d, want 1", got)
+	}
+	if len(b.Entries) != 1 || b.Entries[0].PointsHalf != maxPointsHalf {
+		t.Errorf("entries = %+v, want one pile at points_half %d", b.Entries, maxPointsHalf)
+	}
+}
+
+func TestStoreRoundTripAtPointCap(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	var b Book
+	if err := b.Add(7, 500000, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatal(err)
+	}
+	back, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := back.CountOf(7, 500000); got != 3 {
+		t.Errorf("after round trip CountOf(7, 500000) = %d, want 3", got)
+	}
+}
+
+func TestAddRejectsCountOverCap(t *testing.T) {
+	t.Run("new pile", func(t *testing.T) {
+		var b Book
+		err := b.Add(7, 1, maxCount+1)
+		if err == nil {
+			t.Fatal("Add with count over cap succeeded, want error")
+		}
+		if !strings.Contains(err.Error(), "1,000,000,000枚") {
+			t.Errorf("Add error = %q, want count cap in message", err)
+		}
+		if len(b.Entries) != 0 {
+			t.Errorf("entries = %+v, want unchanged empty book", b.Entries)
+		}
+	})
+	t.Run("existing pile", func(t *testing.T) {
+		b := Book{Entries: []Entry{{Company: 7, PointsHalf: 2, Count: maxCount}}}
+		before := append([]Entry(nil), b.Entries...)
+		err := b.Add(7, 1, 1)
+		if err == nil {
+			t.Fatal("Add over count cap on existing pile succeeded, want error")
+		}
+		if !strings.Contains(err.Error(), "1,000,000,000枚") {
+			t.Errorf("Add error = %q, want count cap in message", err)
+		}
+		if !reflect.DeepEqual(b.Entries, before) {
+			t.Errorf("entries changed to %+v, want unchanged %+v", b.Entries, before)
+		}
+	})
 }
 
 func TestSummarizeSortsAndTotals(t *testing.T) {
