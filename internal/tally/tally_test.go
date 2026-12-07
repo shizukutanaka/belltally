@@ -1,6 +1,7 @@
 package tally
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
 	"strings"
@@ -532,6 +533,93 @@ func TestStoreLoadAcceptsLargeValidEntries(t *testing.T) {
 	}
 	if s.TotalCount != 1000000005 {
 		t.Errorf("TotalCount = %d, want 1000000005", s.TotalCount)
+	}
+}
+
+func writeStoreEntries(t *testing.T, path string, entries []Entry) {
+	t.Helper()
+	raw, err := json.Marshal(fileFormat{Version: currentFileVersion, Book: &Book{Entries: entries}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// maxedLoadEntries returns n entries with distinct canonical
+// (company, point value) keys, each at the per-entry caps. Companies
+// 20 and 46 are skipped because they canonicalise to 21 and 4.
+func maxedLoadEntries(n int) []Entry {
+	entries := make([]Entry, n)
+	for i := range entries {
+		company := i%97 + 1
+		if company >= 20 {
+			company++
+		}
+		if company >= 46 {
+			company++
+		}
+		entries[i] = Entry{
+			Company:    company,
+			PointsHalf: maxPointsHalf - i/97,
+			Count:      maxCount,
+		}
+	}
+	return entries
+}
+
+func TestStoreLoadRejectsOverflowingPointsTotal(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	writeStoreEntries(t, st.Path, maxedLoadEntries(9224))
+
+	_, err := st.Load()
+	if err == nil {
+		t.Fatal("Load accepted a file whose points total overflows int64")
+	}
+	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "points total overflows") {
+		t.Errorf("Load error = %q, want corruption reason for overflowing points total", err)
+	}
+}
+
+func TestStoreLoadRejectsOverflowingMergedProduct(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	entries := make([]Entry, 9224)
+	for i := range entries {
+		entries[i] = Entry{Company: 7, PointsHalf: maxPointsHalf, Count: maxCount}
+	}
+	writeStoreEntries(t, st.Path, entries)
+
+	_, err := st.Load()
+	if err == nil {
+		t.Fatal("Load accepted a merged pile whose points total overflows int64")
+	}
+	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "points total overflows") {
+		t.Errorf("Load error = %q, want corruption reason for overflowing points total", err)
+	}
+}
+
+func TestStoreLoadAcceptsLargePointsTotalWithinLimit(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	entries := maxedLoadEntries(9223)
+	writeStoreEntries(t, st.Path, entries)
+
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCount := 0
+	wantPoints := 0
+	for _, e := range entries {
+		wantCount += e.Count
+		wantPoints += e.PointsHalf * e.Count
+	}
+	s := b.Summarize()
+	if s.TotalCount != wantCount {
+		t.Errorf("TotalCount = %d, want %d", s.TotalCount, wantCount)
+	}
+	if s.TotalPoints != wantPoints {
+		t.Errorf("TotalPoints = %d, want %d", s.TotalPoints, wantPoints)
 	}
 }
 
