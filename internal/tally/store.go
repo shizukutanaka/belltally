@@ -82,6 +82,9 @@ func (s *Store) Load() (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateAggregateLimits(entries); err != nil {
+		return nil, err
+	}
 	f.Book.Entries = entries
 	return f.Book, nil
 }
@@ -115,14 +118,39 @@ func normalizeEntries(entries []Entry) ([]Entry, error) {
 	return out, nil
 }
 
+// validateAggregateLimits rejects books whose grand totals cannot be
+// represented by the int arithmetic used in Summarize, ExportCSV and main.
+// Normalized entries are non-negative, so each addition and multiplication
+// can be checked against math.MaxInt before it is performed.
+func validateAggregateLimits(entries []Entry) error {
+	totalCount := 0
+	totalPoints := 0
+	for _, e := range entries {
+		if totalCount > math.MaxInt-e.Count {
+			return fmt.Errorf("data file is corrupted: total count overflows int64")
+		}
+		totalCount += e.Count
+		if e.Count != 0 && e.PointsHalf > math.MaxInt/e.Count {
+			return fmt.Errorf("data file is corrupted: points total overflows int64")
+		}
+		points := e.PointsHalf * e.Count
+		if totalPoints > math.MaxInt-points {
+			return fmt.Errorf("data file is corrupted: points total overflows int64")
+		}
+		totalPoints += points
+	}
+	return nil
+}
+
 // Upper bounds for a single entry. Real Bellmarks are worth at most a
 // few tens of points and even a lifetime of collecting stays well
 // below a million marks of one kind, so these caps never reject
-// legitimate data. They exist so that the per-entry product
-// PointsHalf*Count computed in Summarize, ExportCSV and main can never
-// overflow int64: at most 1e6 * 1e9 = 1e15 half-points per entry,
-// which leaves headroom for thousands of entries to be summed into
-// the totals (max int64 is ~9.2e18).
+// legitimate data. They keep each individual entry small, but they do
+// not by themselves bound the grand totals: a file can contain many
+// distinct (company, point value) keys, and duplicate keys can merge
+// into counts above maxCount. Load therefore validates the normalized
+// entries with overflow-safe arithmetic and rejects any file where a
+// PointsHalf*Count product or either grand total would overflow int64.
 const (
 	maxPointsHalf = 1_000_000 // 500,000 points; real marks are <= ~50
 	maxCount      = 1_000_000_000
