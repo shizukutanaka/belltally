@@ -179,6 +179,11 @@ func validateAggregateLimits(entries []Entry) error {
 // count and the aggregate totals on every increase, and Save validates
 // the whole book before writing, so a book the app builds can never
 // become a file Load rejects.
+// One consequence of these caps: the largest book they allow marshals
+// to about 10MB (pinned by TestStoreSaveLargestBookStaysBelowFileSizeLimit),
+// so maxFileSizeBytes can only ever trigger in Load, on files written
+// by something else — padded or verbosely formatted ones. Save's check
+// against it is a safety net, not a limit a valid book can reach.
 const (
 	maxPointsHalf    = 1_000_000 // 500,000 points; real marks are <= ~50
 	maxCount         = 1_000_000_000
