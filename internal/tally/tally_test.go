@@ -2,6 +2,7 @@ package tally
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -294,6 +295,60 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	if got := back.CountOf(4, 3); got != 5 {
 		t.Errorf("after round trip CountOf(4, 3) = %d, want 5", got)
+	}
+}
+
+func TestStoreLoadRejectsTooManyEntries(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	entries := make([]Entry, 100001)
+	for i := range entries {
+		entries[i] = Entry{Company: 7, PointsHalf: 2}
+	}
+	writeStoreEntries(t, st.Path, entries)
+
+	_, err := st.Load()
+	if err == nil {
+		t.Fatal("Load accepted 100,001 entries, want corrupted data error")
+	}
+	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "entry count 100001 exceeds limit 100000") {
+		t.Errorf("Load error = %q, want corruption reason for entry count limit", err)
+	}
+}
+
+func TestStoreLoadRejectsOversizedFile(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	prefix := `{"version":1,"book":{"entries":[]}}`
+	size := 32*1024*1024 + 1
+	f, err := os.Create(st.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(prefix); err != nil {
+		t.Fatal(err)
+	}
+	padding := strings.Repeat(" ", 1024*1024)
+	remaining := size - len(prefix)
+	for remaining > 0 {
+		n := len(padding)
+		if remaining < n {
+			n = remaining
+		}
+		if _, err := f.WriteString(padding[:n]); err != nil {
+			t.Fatal(err)
+		}
+		remaining -= n
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = st.Load()
+	if err == nil {
+		t.Fatal("Load accepted a file over 32MiB, want corrupted data error")
+	}
+	want := fmt.Sprintf("file size %d exceeds limit %d", size, 32*1024*1024)
+	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), want) {
+		t.Errorf("Load error = %q, want corruption reason containing %q", err, want)
 	}
 }
 

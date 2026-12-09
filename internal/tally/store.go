@@ -53,6 +53,16 @@ func OpenStore() (*Store, error) {
 
 // Load reads the book. A missing file is an empty book, not an error.
 func (s *Store) Load() (*Book, error) {
+	info, err := os.Stat(s.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &Book{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxFileSizeBytes {
+		return nil, fmt.Errorf("data file is corrupted: file size %d exceeds limit %d", info.Size(), maxFileSizeBytes)
+	}
 	raw, err := os.ReadFile(s.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Book{}, nil
@@ -72,6 +82,9 @@ func (s *Store) Load() (*Book, error) {
 	}
 	if f.Book == nil {
 		return &Book{}, nil
+	}
+	if len(f.Book.Entries) > maxEntries {
+		return nil, fmt.Errorf("data file is corrupted: entry count %d exceeds limit %d", len(f.Book.Entries), maxEntries)
 	}
 	for i, e := range f.Book.Entries {
 		if err := validateEntry(i, e); err != nil {
@@ -151,9 +164,13 @@ func validateAggregateLimits(entries []Entry) error {
 // into counts above maxCount. Load therefore validates the normalized
 // entries with overflow-safe arithmetic and rejects any file where a
 // PointsHalf*Count product or either grand total would overflow int64.
+// The file and entry-count bounds are also far larger than real-world
+// collecting can produce; they only bound the resources Load can consume.
 const (
-	maxPointsHalf = 1_000_000 // 500,000 points; real marks are <= ~50
-	maxCount      = 1_000_000_000
+	maxPointsHalf    = 1_000_000 // 500,000 points; real marks are <= ~50
+	maxCount         = 1_000_000_000
+	maxEntries       = 100_000
+	maxFileSizeBytes = 32 * 1024 * 1024
 )
 
 func validateEntry(i int, e Entry) error {
