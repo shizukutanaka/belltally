@@ -57,7 +57,10 @@ func (b *Book) index(company, pointsHalf int) int {
 
 // Add applies a delta (+1, +10, -1, ...) to one pile. The company
 // number is folded through the consolidation rules first, so counting
-// a 20 mark lands on 21. A pile never goes below zero.
+// a 20 mark lands on 21. A pile never goes below zero. Add enforces
+// every limit Load checks — per-pile caps, the entry-count cap and
+// the aggregate totals — so a book built through Add can always be
+// saved and loaded back.
 func (b *Book) Add(company int, points float64, delta int) error {
 	half, err := ParsePoints(points)
 	if err != nil {
@@ -82,6 +85,9 @@ func (b *Book) Add(company int, points float64, delta int) error {
 	if newCount > maxCount {
 		return fmt.Errorf("枚数が上限（1,000,000,000枚）を超えます。入力した枚数を確認してください（現在 %d 枚、加算 %+d 枚）", cur, delta)
 	}
+	if i < 0 && delta > 0 && len(b.Entries) >= maxEntries {
+		return errors.New("点数の種類が上限（100,000種類）に達しています。これ以上追加できません")
+	}
 	switch {
 	case i < 0 && delta > 0:
 		b.Entries = append(b.Entries, Entry{Company: company, PointsHalf: half, Count: delta})
@@ -89,6 +95,22 @@ func (b *Book) Add(company int, points float64, delta int) error {
 		b.Entries = append(b.Entries[:i], b.Entries[i+1:]...)
 	case i >= 0:
 		b.Entries[i].Count = newCount
+	}
+	if delta > 0 {
+		// The per-pile caps above do not bound the grand totals: many
+		// near-cap piles can sum past what Load's aggregate check
+		// accepts. Validate the resulting book with the same check
+		// Load runs and roll the change back if it overflows, so a
+		// successful Add never produces an unloadable book.
+		if err := validateAggregateLimits(b.Entries); err != nil {
+			switch {
+			case i < 0:
+				b.Entries = b.Entries[:len(b.Entries)-1]
+			case i >= 0:
+				b.Entries[i].Count = cur
+			}
+			return fmt.Errorf("合計点数が上限を超えます。入力した枚数を確認してください（現在 %d 枚、加算 %+d 枚）", cur, delta)
+		}
 	}
 	return nil
 }
