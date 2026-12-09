@@ -645,12 +645,81 @@ func TestStoreLoadRejectsOverflowingMergedProduct(t *testing.T) {
 	}
 	writeStoreEntries(t, st.Path, entries)
 
+	// All entries share one key, so the merge itself pushes the pile
+	// above the per-entry count cap and Load rejects it there, before
+	// the aggregate points-total check this scenario originally
+	// exercised (that check is still pinned with distinct keys by
+	// TestStoreLoadRejectsOverflowingPointsTotal).
 	_, err := st.Load()
 	if err == nil {
-		t.Fatal("Load accepted a merged pile whose points total overflows int64")
+		t.Fatal("Load accepted a merged pile above the per-entry count cap")
 	}
-	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "points total overflows") {
-		t.Errorf("Load error = %q, want corruption reason for overflowing points total", err)
+	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "merged count") {
+		t.Errorf("Load error = %q, want corruption reason for an over-cap merged count", err)
+	}
+}
+
+func TestStoreLoadRejectsMergedCountOverCap(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []Entry
+	}{
+		{"duplicate key", []Entry{
+			{Company: 7, PointsHalf: 10, Count: maxCount},
+			{Company: 7, PointsHalf: 10, Count: 1},
+		}},
+		{"canonicalised companies merge", []Entry{
+			{Company: 20, PointsHalf: 10, Count: maxCount},
+			{Company: 21, PointsHalf: 10, Count: maxCount},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			writeStoreEntries(t, st.Path, tc.entries)
+
+			_, err := st.Load()
+			if err == nil {
+				t.Fatal("Load accepted a merge that pushes one pile above the per-entry count cap")
+			}
+			if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "merged count") {
+				t.Errorf("Load error = %q, want corruption reason for an over-cap merged count", err)
+			}
+		})
+	}
+}
+
+func TestStoreLoadAcceptsMergedCountAtCap(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	writeStoreEntries(t, st.Path, []Entry{
+		{Company: 7, PointsHalf: 10, Count: maxCount / 2},
+		{Company: 7, PointsHalf: 10, Count: maxCount / 2},
+	})
+
+	b, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load of a merge landing exactly on the count cap: %v", err)
+	}
+	if len(b.Entries) != 1 || b.Entries[0].Count != maxCount {
+		t.Fatalf("merged pile = %v, want one pile at the count cap", b.Entries)
+	}
+	// A book Load returns must stay writable: it round-trips through
+	// Save and Load, and the at-cap pile can still be counted down.
+	if err := st.Save(b); err != nil {
+		t.Fatalf("Save of a Load-produced book at the count cap: %v", err)
+	}
+	if err := b.Add(7, 5, -1); err != nil {
+		t.Fatalf("Add(-1) on an at-cap merged pile: %v", err)
+	}
+	if err := st.Save(b); err != nil {
+		t.Fatalf("Save after counting the merged pile down: %v", err)
+	}
+	back, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load after counting the merged pile down: %v", err)
+	}
+	if got := back.CountOf(7, 5); got != maxCount-1 {
+		t.Errorf("count after round trip = %d, want %d", got, maxCount-1)
 	}
 }
 

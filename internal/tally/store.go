@@ -111,7 +111,11 @@ func (s *Store) Load() (*Book, error) {
 // summed count would overflow is rejected as corrupted instead of
 // wrapping to a negative count: the wrapped value would tally as a
 // negative total and, once saved back, fail validation on the next
-// Load and make the whole file unreadable.
+// Load and make the whole file unreadable. A merge that stays within
+// int64 but pushes the pile above maxCount is rejected for the same
+// reason: validateEntry applies the per-entry cap to the raw entries,
+// so without this check Load would return a pile Save can never write
+// back and Add cannot even count down, trapping the tally.
 func normalizeEntries(entries []Entry) ([]Entry, error) {
 	var out []Entry
 	seen := make(map[[2]int]int, len(entries))
@@ -123,6 +127,9 @@ func normalizeEntries(entries []Entry) ([]Entry, error) {
 				return nil, fmt.Errorf("data file is corrupted: merged count for company %d at %s points overflows", e.Company, FormatPoints(e.PointsHalf))
 			}
 			out[i].Count += e.Count
+			if out[i].Count > maxCount {
+				return nil, fmt.Errorf("data file is corrupted: merged count for company %d at %s points is %d, want at most %d", e.Company, FormatPoints(e.PointsHalf), out[i].Count, maxCount)
+			}
 			continue
 		}
 		seen[key] = len(out)
@@ -160,10 +167,12 @@ func validateAggregateLimits(entries []Entry) error {
 // below a million marks of one kind, so these caps never reject
 // legitimate data. They keep each individual entry small, but they do
 // not by themselves bound the grand totals: a file can contain many
-// distinct (company, point value) keys, and duplicate keys can merge
-// into counts above maxCount. Load therefore validates the normalized
-// entries with overflow-safe arithmetic and rejects any file where a
-// PointsHalf*Count product or either grand total would overflow int64.
+// distinct (company, point value) keys, and duplicate keys merge into
+// one pile, so a merge can also push a single pile above maxCount.
+// Load therefore validates the normalized entries with overflow-safe
+// arithmetic, rejects a merge that would push one pile above
+// maxCount, and rejects any file where a PointsHalf*Count product or
+// either grand total would overflow int64.
 // The file and entry-count bounds are also far larger than real-world
 // collecting can produce; they only bound the resources Load can consume.
 // The same bounds are enforced on the way in: Add checks the entry
