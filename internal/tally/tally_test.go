@@ -736,3 +736,147 @@ func TestStoreLoadRejectsUnsupportedOrMissingVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestAddRejectsNewPileOverEntryLimit(t *testing.T) {
+	fill := func(n int) Book {
+		var b Book
+		for i := 0; i < n; i++ {
+			b.Entries = append(b.Entries, Entry{Company: 7, PointsHalf: i + 1, Count: 1})
+		}
+		return b
+	}
+
+	// At exactly the limit a new pile is rejected and the book is unchanged.
+	b := fill(maxEntries)
+	err := b.Add(7, float64(maxEntries+1)/2, 1)
+	if err == nil {
+		t.Fatal("Add of a new pile over the entry limit succeeded, want error")
+	}
+	if !strings.Contains(err.Error(), "100,000種類") {
+		t.Errorf("Add error = %q, want entry limit in message", err)
+	}
+	if len(b.Entries) != maxEntries {
+		t.Errorf("entries = %d, want unchanged %d", len(b.Entries), maxEntries)
+	}
+	// Adding to an existing pile at the limit still works: no new entry.
+	if err := b.Add(7, 0.5, 5); err != nil {
+		t.Fatalf("Add to existing pile at the entry limit: %v", err)
+	}
+	if got := b.CountOf(7, 0.5); got != 6 {
+		t.Errorf("CountOf(7, 0.5) = %d, want 6", got)
+	}
+
+	// One below the limit the boundary pile itself is accepted.
+	b = fill(maxEntries - 1)
+	if err := b.Add(7, float64(maxEntries)/2, 1); err != nil {
+		t.Fatalf("Add of the %dth pile: %v", maxEntries, err)
+	}
+	if len(b.Entries) != maxEntries {
+		t.Errorf("entries = %d, want %d", len(b.Entries), maxEntries)
+	}
+}
+
+func TestAddRejectsAggregateOverflow(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	var b Book
+	// Near-cap piles (pointsHalf just under the cap, count at the cap)
+	// each contribute ~1e15 to the points total, so the total crosses
+	// math.MaxInt after roughly 9,224 piles even though every single
+	// pile is within its own caps.
+	var addErr error
+	added := 0
+loop:
+	for company := 1; company <= 99; company++ {
+		for ph := maxPointsHalf; ph > maxPointsHalf-1000; ph-- {
+			if err := b.Add(company, float64(ph)/2, maxCount); err != nil {
+				addErr = err
+				break loop
+			}
+			added++
+		}
+	}
+	if addErr == nil {
+		t.Fatalf("Add never rejected the overflowing total after %d piles", added)
+	}
+	if !strings.Contains(addErr.Error(), "合計点数が上限を超えます") {
+		t.Errorf("Add error = %q, want aggregate limit message", addErr)
+	}
+	if added < 9000 || added > 10000 {
+		t.Errorf("piles accepted before rejection = %d, want roughly 9,224", added)
+	}
+	// The rejected Add rolled back: the book is still within every
+	// limit Load enforces, and it round-trips through Save and Load.
+	if err := validateAggregateLimits(b.Entries); err != nil {
+		t.Errorf("book after rejected Add fails aggregate validation: %v", err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatalf("Save after rejected Add: %v", err)
+	}
+	back, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load after rejected Add: %v", err)
+	}
+	if len(back.Entries) != len(b.Entries) {
+		t.Errorf("round trip entries = %d, want %d", len(back.Entries), len(b.Entries))
+	}
+}
+
+func TestStoreSaveRejectsOverLimitBooks(t *testing.T) {
+	cases := []struct {
+		name string
+		book *Book
+		want string
+	}{
+		{"too many entries", func() *Book {
+			b := &Book{}
+			for i := 0; i < maxEntries+1; i++ {
+				b.Entries = append(b.Entries, Entry{Company: 7, PointsHalf: i + 1, Count: 1})
+			}
+			return b
+		}(), "entry count 100001 exceeds limit 100000"},
+		{"count over per-entry cap", &Book{Entries: []Entry{{Company: 7, PointsHalf: 2, Count: maxCount + 1}}},
+			"data file is corrupted"},
+		{"aggregate points overflow", func() *Book {
+			b := &Book{}
+			for company := 1; company <= 99 && len(b.Entries) < 9300; company++ {
+				for ph := maxPointsHalf; ph > maxPointsHalf-1000 && len(b.Entries) < 9300; ph-- {
+					b.Entries = append(b.Entries, Entry{Company: Canonical(company), PointsHalf: ph, Count: maxCount})
+				}
+			}
+			return b
+		}(), "points total overflows"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			err := st.Save(tc.book)
+			if err == nil {
+				t.Fatal("Save accepted an over-limit book, want error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Save error = %q, want it to contain %q", err, tc.want)
+			}
+			if _, statErr := os.Stat(st.Path); !os.IsNotExist(statErr) {
+				t.Errorf("Save wrote a file for an over-limit book (stat err = %v)", statErr)
+			}
+		})
+	}
+}
+
+func TestStoreSaveAcceptsBookAtEntryLimit(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	b := &Book{}
+	for i := 0; i < maxEntries; i++ {
+		b.Entries = append(b.Entries, Entry{Company: 7, PointsHalf: i + 1, Count: 1})
+	}
+	if err := st.Save(b); err != nil {
+		t.Fatalf("Save at exactly the entry limit: %v", err)
+	}
+	back, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load of a book saved at the entry limit: %v", err)
+	}
+	if len(back.Entries) != maxEntries {
+		t.Errorf("round trip entries = %d, want %d", len(back.Entries), maxEntries)
+	}
+}

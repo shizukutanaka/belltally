@@ -166,6 +166,10 @@ func validateAggregateLimits(entries []Entry) error {
 // PointsHalf*Count product or either grand total would overflow int64.
 // The file and entry-count bounds are also far larger than real-world
 // collecting can produce; they only bound the resources Load can consume.
+// The same bounds are enforced on the way in: Add checks the entry
+// count and the aggregate totals on every increase, and Save validates
+// the whole book before writing, so a book the app builds can never
+// become a file Load rejects.
 const (
 	maxPointsHalf    = 1_000_000 // 500,000 points; real marks are <= ~50
 	maxCount         = 1_000_000_000
@@ -192,12 +196,46 @@ func validateEntry(i int, e Entry) error {
 	return nil
 }
 
+// validateWritable checks a book against every limit Load enforces —
+// entry count, per-entry bounds, merged-count overflow (via
+// normalizeEntries) and the aggregate totals — so Save never writes a
+// file Load would reject. The individual checks are shared with Load
+// and keep its messages: they state why the data cannot become a valid
+// data file.
+func validateWritable(b *Book) error {
+	if b == nil {
+		return nil
+	}
+	if len(b.Entries) > maxEntries {
+		return fmt.Errorf("entry count %d exceeds limit %d", len(b.Entries), maxEntries)
+	}
+	for i, e := range b.Entries {
+		if err := validateEntry(i, e); err != nil {
+			return err
+		}
+	}
+	entries, err := normalizeEntries(b.Entries)
+	if err != nil {
+		return err
+	}
+	return validateAggregateLimits(entries)
+}
+
 // Save writes the book atomically (temp file + rename), so a crash or
-// a power cut mid-write can never truncate the tally.
+// a power cut mid-write can never truncate the tally. The book is
+// validated against Load's limits first and an over-limit book is
+// rejected without touching the file, so a successful Save always
+// produces a file Load accepts.
 func (s *Store) Save(b *Book) error {
+	if err := validateWritable(b); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(fileFormat{Version: currentFileVersion, Book: b}, "", "  ")
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxFileSizeBytes {
+		return fmt.Errorf("file size %d exceeds limit %d", len(raw), maxFileSizeBytes)
 	}
 	tmp := s.Path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
