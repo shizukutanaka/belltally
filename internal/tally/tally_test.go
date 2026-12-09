@@ -1,10 +1,13 @@
 package tally
 
 import (
+	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -947,5 +950,141 @@ func TestStoreSaveAcceptsBookAtEntryLimit(t *testing.T) {
 	}
 	if len(back.Entries) != maxEntries {
 		t.Errorf("round trip entries = %d, want %d", len(back.Entries), maxEntries)
+	}
+}
+
+// TestStoreSaveLargestBookStaysBelowFileSizeLimit pins the reachability
+// of maxFileSizeBytes: the largest book the other caps allow — the full
+// 100,000 entries, each with near-maximum digit widths under the
+// aggregate limits — marshals to roughly a third of the size limit.
+// Save's size check is therefore a safety net no valid book can reach,
+// and Load's check can only fire on files written by something else
+// (padded or verbosely formatted; see TestStoreLoadRejectsOversizedFile).
+// The lower bound keeps the pin honest: if the caps ever grow enough
+// for the size limit to become reachable, this test fails and the
+// analysis has to be redone.
+func TestStoreSaveLargestBookStaysBelowFileSizeLimit(t *testing.T) {
+	b := &Book{}
+	for i := 0; i < maxEntries; i++ {
+		b.Entries = append(b.Entries, Entry{
+			Company:    99,
+			PointsHalf: 900001 + i, // 100,000 distinct values, all 7 digits
+			Count:      92233720,   // 8 digits; keeps the points total within int64
+		})
+	}
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	if err := st.Save(b); err != nil {
+		t.Fatalf("Save of the largest allowed book: %v", err)
+	}
+	info, err := os.Stat(st.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() >= maxFileSizeBytes {
+		t.Errorf("largest savable file = %d bytes, want below the %d-byte limit", info.Size(), maxFileSizeBytes)
+	}
+	if info.Size() < maxFileSizeBytes/4 {
+		t.Errorf("largest savable file = %d bytes, want at least a quarter of the %d-byte limit (the probe book is no longer near the achievable maximum)", info.Size(), maxFileSizeBytes)
+	}
+	back, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load of the largest saved book: %v", err)
+	}
+	if len(back.Entries) != maxEntries {
+		t.Errorf("round trip entries = %d, want %d", len(back.Entries), maxEntries)
+	}
+}
+
+// parseFormattedPoints converts a FormatPoints rendering back to
+// half-points so CSV cells can be checked against Summarize.
+func parseFormattedPoints(t *testing.T, s string) int {
+	t.Helper()
+	if whole, frac, ok := strings.Cut(s, "."); ok {
+		if frac != "5" {
+			t.Fatalf("formatted points %q has fraction %q, want 5", s, frac)
+		}
+		w, err := strconv.Atoi(whole)
+		if err != nil {
+			t.Fatalf("formatted points %q: %v", s, err)
+		}
+		return w*2 + 1
+	}
+	w, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatalf("formatted points %q: %v", s, err)
+	}
+	return w * 2
+}
+
+// TestExportCSVTotalsMatchSummarize pins the CSV as a surface of
+// Summarize: every total the CSV prints — per-row subtotals, company
+// totals and the grand total — must equal the summary of the same
+// book, including for merged numbers (20 -> 21, 46 -> 4), a company
+// missing from the master, and a zero-count pile (dropped everywhere).
+func TestExportCSVTotalsMatchSummarize(t *testing.T) {
+	b := &Book{Entries: []Entry{
+		{Company: 20, PointsHalf: 2, Count: 3}, // folds into 21
+		{Company: 21, PointsHalf: 2, Count: 4},
+		{Company: 21, PointsHalf: 1, Count: 5},
+		{Company: 46, PointsHalf: 4, Count: 2}, // folds into 4
+		{Company: 4, PointsHalf: 4, Count: 1},
+		{Company: 2, PointsHalf: 3, Count: 7}, // not in the master
+		{Company: 7, PointsHalf: 2, Count: 0}, // zero pile: tallies nowhere
+	}}
+	s := b.Summarize()
+	if s.TotalCount != 22 || s.TotalPoints != 52 {
+		t.Fatalf("Summarize totals = %d枚 %d half, want 22枚 52 half", s.TotalCount, s.TotalPoints)
+	}
+
+	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(ExportCSV(b), []byte("\ufeff"))))
+	r.FieldsPerRecord = -1 // the detail and totals sections have different widths
+	records, err := r.ReadAll()
+	if err != nil {
+		t.Fatalf("ExportCSV output does not parse as CSV: %v", err)
+	}
+	detailCount := map[int]int{}
+	detailPoints := map[int]int{}
+	var totalRows [][]string
+	inTotals := false
+	for _, rec := range records {
+		if len(rec) == 1 && rec[0] == "会社別合計" {
+			inTotals = true
+			continue
+		}
+		if !inTotals {
+			if len(rec) != 5 || rec[0] == "企業番号" {
+				continue // header
+			}
+			company, err := strconv.Atoi(rec[0])
+			if err != nil {
+				t.Fatalf("detail row company %q: %v", rec[0], err)
+			}
+			count, err := strconv.Atoi(rec[3])
+			if err != nil {
+				t.Fatalf("detail row count %q: %v", rec[3], err)
+			}
+			detailCount[company] += count
+			detailPoints[company] += parseFormattedPoints(t, rec[4])
+			continue
+		}
+		if len(rec) == 4 && rec[0] != "企業番号" {
+			totalRows = append(totalRows, rec)
+		}
+	}
+	if len(totalRows) != len(s.Companies)+1 {
+		t.Fatalf("CSV has %d total rows, want %d company rows + grand total", len(totalRows), len(s.Companies))
+	}
+	for i, d := range s.Companies {
+		rec := totalRows[i]
+		if rec[0] != strconv.Itoa(d.Company) || rec[2] != strconv.Itoa(d.TotalCount) || rec[3] != FormatPoints(d.TotalPoints) {
+			t.Errorf("CSV total row %v, want company %d count %d points %s", rec, d.Company, d.TotalCount, FormatPoints(d.TotalPoints))
+		}
+		if detailCount[d.Company] != d.TotalCount || detailPoints[d.Company] != d.TotalPoints {
+			t.Errorf("CSV detail sums for company %d = %d枚 %d half, want %d枚 %d half", d.Company, detailCount[d.Company], detailPoints[d.Company], d.TotalCount, d.TotalPoints)
+		}
+	}
+	grand := totalRows[len(totalRows)-1]
+	if grand[1] != "総合計" || grand[2] != strconv.Itoa(s.TotalCount) || grand[3] != FormatPoints(s.TotalPoints) {
+		t.Errorf("CSV grand total row = %v, want 総合計 %d %s", grand, s.TotalCount, FormatPoints(s.TotalPoints))
 	}
 }
