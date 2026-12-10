@@ -1,6 +1,7 @@
 package tally
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,6 +71,14 @@ func (s *Store) Load() (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A data file hand-edited in a Windows text editor may carry a
+	// UTF-8 BOM. The BOM holds no information, and rejecting the file
+	// over it would brick the whole tally behind a confusing error
+	// ("invalid character 'ï'"), so it is stripped before parsing —
+	// the same tolerance Load already extends to hand-edited files
+	// by re-canonicalising their entries. The content after the BOM
+	// is parsed and validated exactly as before.
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	if len(raw) == 0 {
 		return &Book{}, nil
 	}
