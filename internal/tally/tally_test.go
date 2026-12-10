@@ -401,6 +401,50 @@ func TestStoreLoadAcceptsValidEntries(t *testing.T) {
 	}
 }
 
+func TestStoreLoadAcceptsBOMPrefixedFile(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := "\ufeff{\"version\":1,\"book\":{\"entries\":[{\"company\":7,\"points_half\":1,\"count\":2}]}}"
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.CountOf(7, 0.5); got != 2 {
+		t.Errorf("CountOf(7, 0.5) = %d, want 2", got)
+	}
+}
+
+func TestStoreLoadTreatsBOMOnlyFileAsEmpty(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	if err := os.WriteFile(st.Path, []byte("\ufeff"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Entries) != 0 {
+		t.Errorf("BOM-only file loaded %d entries, want 0 (same as an empty file)", len(b.Entries))
+	}
+}
+
+func TestStoreLoadRejectsBOMPrefixedCorruptFile(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	raw := "\ufeff{\"version\":1,\"book\":{\"entries\":[{\"company\":7,\"points_half\":2,\"count\":-5}]}}"
+	if err := os.WriteFile(st.Path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Load()
+	if err == nil {
+		t.Fatal("Load accepted a BOM-prefixed file with a negative count, want corrupted data error")
+	}
+	if !strings.Contains(err.Error(), "data file is corrupted") {
+		t.Errorf("Load error = %q, want data file corruption error", err)
+	}
+}
+
 func TestStoreLoadMergesDuplicateEntries(t *testing.T) {
 	st := &Store{Path: t.TempDir() + "/belltally.json"}
 	raw := `{"version":1,"book":{"entries":[
