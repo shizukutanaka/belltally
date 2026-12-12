@@ -142,3 +142,50 @@ func TestBuildStateTotalsMatchSummarize(t *testing.T) {
 		}
 	}
 }
+
+// TestStateSurfacesCorruptedDataFile pins the server side of the
+// corrupted-file story: /api/state fails with 500 and the Load
+// reason as the body, so the UI has something to show.
+func TestStateSurfacesCorruptedDataFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "belltally.json")
+	raw := `{"version":1,"book":{"entries":[{"company":999,"points_half":2,"count":3}]}}`
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := (&server{store: &tally.Store{Path: path}}).routes()
+	rr := serveRequest(t, h, http.MethodGet, "/api/state", "127.0.0.1:8781", "", "")
+	requireStatus(t, rr, http.StatusInternalServerError)
+	body := rr.Body.String()
+	if !strings.Contains(body, "data file is corrupted") || !strings.Contains(body, "entries[0] has company 999") {
+		t.Errorf("/api/state body = %q, want the Load corruption reason", body)
+	}
+}
+
+// TestIndexFetchHandlersSurfaceErrors pins the display side: every
+// fetch handler in the page must check r.ok and show the server's
+// reason text via showMsg instead of silently parsing the body.
+// load() and the clear handler are the regressions fixed here;
+// count() already set the pattern.
+func TestIndexFetchHandlersSurfaceErrors(t *testing.T) {
+	html := string(indexHTML)
+	// Each fetch handler must surface a non-OK response as the
+	// reason text, not swallow it.
+	want := "if (!r.ok) { showMsg(await r.text()); return; }"
+	if got := strings.Count(html, want); got != 3 {
+		t.Errorf("index.html has %d occurrences of %q, want 3 (load, count, clear)", got, want)
+	}
+	// load() specifically must not call render() before the ok check.
+	loadStart := strings.Index(html, "async function load()")
+	loadEnd := strings.Index(html[loadStart:], "\n}") + loadStart
+	loadBody := html[loadStart:loadEnd]
+	if !strings.Contains(loadBody, want) {
+		t.Error("load() does not check r.ok and show the reason text")
+	}
+	if strings.Index(loadBody, "render()") < strings.Index(loadBody, want) {
+		t.Error("load() calls render() before checking r.ok")
+	}
+	clearStart := strings.Index(html, "$(\"clear\").addEventListener")
+	if !strings.Contains(html[clearStart:], want) {
+		t.Error("clear handler does not check r.ok and show the reason text")
+	}
+}

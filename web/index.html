@@ -119,7 +119,14 @@ let keyBuf = "";
 const $ = id => document.getElementById(id);
 
 async function load() {
-  const r = await fetch("/api/state");
+  let r;
+  try {
+    r = await fetch("/api/state");
+  } catch (e) {
+    showMsg("状態を読み込めませんでした（サーバに接続できません）");
+    return;
+  }
+  if (!r.ok) { showMsg(await r.text()); return; }
   state = await r.json();
   render();
 }
@@ -253,8 +260,16 @@ $("print").addEventListener("click", () => window.print());
 $("csv").addEventListener("click", () => { location.href = "/api/export.csv"; });
 $("clear").addEventListener("click", async () => {
   if (!confirm("集計をすべて消去します。よろしいですか？")) return;
-  const r = await fetch("/api/clear", { method: "POST" });
+  let r;
+  try {
+    r = await fetch("/api/clear", { method: "POST" });
+  } catch (e) {
+    showMsg("消去できませんでした（サーバに接続できません）");
+    return;
+  }
+  if (!r.ok) { showMsg(await r.text()); return; }
   state = await r.json();
+  showMsg("");
   render();
 });
 
