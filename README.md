@@ -47,7 +47,7 @@
 Go 1.22 以降が必要です。
 
 ```
-go build -o belltally .
+go build -ldflags "-s -w" -o belltally .
 go test ./...
 ```
 
