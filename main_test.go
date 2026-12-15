@@ -36,6 +36,47 @@ func requireStatus(t *testing.T, rr *httptest.ResponseRecorder, want int) {
 	}
 }
 
+func TestStateIncludesCompanyMasterVersion(t *testing.T) {
+	if tally.CompanyMasterVersion == "" {
+		t.Fatal("company master version definition is empty")
+	}
+	rr := serveRequest(t, testHandler(t), http.MethodGet, "/api/state", "127.0.0.1:8781", "", "")
+	requireStatus(t, rr, http.StatusOK)
+	var v map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := v["company_master_version"].(string)
+	if !ok {
+		t.Fatalf("state company_master_version = %#v, want a string", v["company_master_version"])
+	}
+	if got != tally.CompanyMasterVersion {
+		t.Errorf("state company master version = %q, want master definition %q", got, tally.CompanyMasterVersion)
+	}
+}
+
+func TestIndexDisplaysCompanyMasterVersionFromState(t *testing.T) {
+	html := string(indexHTML)
+	wantLine := `<p class="kbd-hint">企業番号名簿: <span id="company-master-version"></span>（最新の参加状況は財団の公式情報で確認してください）</p>`
+	if !strings.Contains(html, wantLine) {
+		t.Error("index.html does not have an API-filled company master version display near the tally table")
+	}
+	want := `$("company-master-version").textContent = state.company_master_version || "不明";`
+	if !strings.Contains(html, want) {
+		t.Error("index.html does not fill the displayed company master version from API state")
+	}
+}
+
+func TestREADMEStatesCurrentCompanyMasterVersion(t *testing.T) {
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "企業番号名簿の版は **"+tally.CompanyMasterVersion+"**") {
+		t.Error("README.md does not state the current company master version")
+	}
+}
+
 func TestGuardAllowsLocalhostGET(t *testing.T) {
 	rr := serveRequest(t, testHandler(t), http.MethodGet, "/api/state", "127.0.0.1:8781", "", "")
 	requireStatus(t, rr, http.StatusOK)

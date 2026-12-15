@@ -37,7 +37,7 @@ BellTally（ベルマーク集計カウンター）の全機能・到達方法�
 | 数える（増減） | 「−1」「+1」「+10」ボタン | `#minus` ／ `#plus1` ／ `#plus10`。押すたびに `POST /api/count` で即保存 |
 | 数える（キーボード） | 「+」で +1（Shift 同時で +10）、「-」で −1 | `document` の `keydown` ハンドラ |
 | エラーメッセージ | 上限・未選択などの理由を表示 | `#msg` |
-| 集計表 | 「集計結果」セクション。会社別・点数別の明細行＋会社別小計行＋総合計行 | `#summary-section` ／ `#summary`（tbody を `render()` が再構築） |
+| 集計表 | 「集計結果」セクション。会社別・点数別の明細行＋会社別小計行＋総合計行。表の直前に企業番号名簿の版を表示 | `#summary-section` ／ `#summary`（tbody を `render()` が再構築）／ `#company-master-version`（版の表示） |
 | 印刷 | 「印刷する」ボタン | `#print`（`window.print()`）。印刷時は入力系セクションを隠す（`@media print`） |
 | CSV ダウンロード | 「CSVをダウンロード」ボタン | `#csv`（`GET /api/export.csv` へ遷移） |
 | すべて消去 | 「すべて消去」ボタン → 確認ダイアログ | `#clear`（`POST /api/clear`） |
@@ -49,7 +49,7 @@ BellTally（ベルマーク集計カウンター）の全機能・到達方法�
 | メソッドとパス | 処理 | 備考 |
 |---|---|---|
 | `GET /` | 埋め込み `web/index.html` を返す | マーカー `BELLTALLY-APP` を含む |
-| `GET /api/state` | `buildState(b)` を JSON で返す | 応答の形は `stateView`（entries／companies／summary） |
+| `GET /api/state` | `buildState(b)` を JSON で返す | 応答の形は `stateView`（entries／companies／summary／company_master_version） |
 | `POST /api/count` | `Book.Add(company, points, delta)` して保存し、新しい state を返す | delta は -1000〜+1000（0 は不可）。リクエストボディ上限 1MiB（`io.LimitReader(r.Body, 1<<20)`） |
 | `POST /api/clear` | 空の `Book` を保存し、新しい state を返す | |
 | `GET /api/export.csv` | `tally.ExportCSV(b)` を添付ファイルとして返す | ファイル名 `belltally.csv` |
@@ -63,7 +63,7 @@ BellTally（ベルマーク集計カウンター）の全機能・到達方法�
 | 現在枚数 | `(*Book).CountOf(company, points)` | 無い山は 0 |
 | 全消去 | `(*Book).Clear()` | |
 | 集計 | `(*Book).Summarize()` | 会社番号順・点数順に整列した `Summary`（会社別明細＋総合計）を返す。読み込みデータも再正規化して集計 |
-| 会社マスタ | `Companies`（42件）／ `Lookup(number)` ／ `Name(number)` | 現行 40件＋統合済み 2件。2026年11月時点の協賛会社一覧に基づく（`companies.go` のコメント）。マスタに無い番号の名前は「（マスタ未登録）」 |
+| 会社マスタ | `Companies`（42件）／ `Lookup(number)` ／ `Name(number)` | 現行 40件＋統合済み 2件。版は `CompanyMasterVersion`（2026年11月時点）で、協賛会社一覧に基づく。マスタに無い番号の名前は「（マスタ未登録）」 |
 | 番号統合 | `Canonical(number)` | 20→21、46→4。それ以外はそのまま |
 | CSV 書き出し | `ExportCSV(b)` | UTF-8 BOM 付き。明細（企業番号／会社名／点数／枚数／点数小計）＋会社別合計＋総合計の2部構成。会社名が数式に見える場合は `neutralizeCSVCell` が先頭に `'` を付ける |
 | データの場所 | `DataDir()` / `OpenStore()` | 環境変数 `BELLTALLY_DATA_DIR` が最優先。無ければ OS のユーザー設定フォルダ配下の `BellTally/belltally.json` |
@@ -109,7 +109,7 @@ BellTally（ベルマーク集計カウンター）の全機能・到達方法�
 
 ## 4. 確かめ方
 
-- テスト全走: `go test ./...`（49 件。内訳はルートの `main_test.go` 7 件＋`internal/tally/tally_test.go` 42 件）。上限の境界は `TestAddRejectsPointsOverCap` / `TestStoreLoadRejectsTooManyEntries` / `TestStoreSaveLargestBookStaysBelowFileSizeLimit` などのテスト名で引ける。
+- テスト全走: `go test ./...`（トップレベルの Test 関数は 68 件。内訳はルートの `main_test.go` 17 件＋`internal/tally/tally_test.go` 51 件）。上限の境界は `TestAddRejectsPointsOverCap` / `TestStoreLoadRejectsTooManyEntries` / `TestStoreSaveLargestBookStaysBelowFileSizeLimit` などのテスト名で引ける。
 - UI の識別子: `grep -n 'id="' web/index.html` で要素 id の一覧、`grep -n 'POINT_PRESETS' web/index.html` でプリセットを数え直せる。
 - API の入口: `grep -n 'mux.HandleFunc' main.go`。
 - 上限値: `grep -n 'maxPointsHalf\|maxCount\|maxEntries\|maxFileSizeBytes' internal/tally/store.go` の const ブロックが正。
