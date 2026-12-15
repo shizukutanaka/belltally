@@ -239,11 +239,17 @@ function showMsg(m) { $("msg").textContent = m || ""; }
 
 async function count(delta) {
   if (selCompany === null || selPoints === null) { showMsg("先に会社と点数を選んでください"); return; }
-  const r = await fetch("/api/count", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ company: selCompany, points: selPoints, delta })
-  });
+  let r;
+  try {
+    r = await fetch("/api/count", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ company: selCompany, points: selPoints, delta })
+    });
+  } catch (e) {
+    showMsg("枚数を記録できませんでした（サーバに接続できません）");
+    return;
+  }
   if (!r.ok) { showMsg(await r.text()); return; }
   state = await r.json();
   showMsg("");

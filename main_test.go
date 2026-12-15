@@ -204,10 +204,8 @@ func TestStateSurfacesCorruptedDataFile(t *testing.T) {
 }
 
 // TestIndexFetchHandlersSurfaceErrors pins the display side: every
-// fetch handler in the page must check r.ok and show the server's
-// reason text via showMsg instead of silently parsing the body.
-// load() and the clear handler are the regressions fixed here;
-// count() already set the pattern.
+// fetch handler in the page must surface both a network-level refusal
+// and the server's reason text via showMsg instead of failing silently.
 func TestIndexFetchHandlersSurfaceErrors(t *testing.T) {
 	html := string(indexHTML)
 	// Each fetch handler must surface a non-OK response as the
@@ -216,19 +214,53 @@ func TestIndexFetchHandlersSurfaceErrors(t *testing.T) {
 	if got := strings.Count(html, want); got != 3 {
 		t.Errorf("index.html has %d occurrences of %q, want 3 (load, count, clear)", got, want)
 	}
-	// load() specifically must not call render() before the ok check.
-	loadStart := strings.Index(html, "async function load()")
-	loadEnd := strings.Index(html[loadStart:], "\n}") + loadStart
-	loadBody := html[loadStart:loadEnd]
-	if !strings.Contains(loadBody, want) {
-		t.Error("load() does not check r.ok and show the reason text")
+
+	handlerBodies := map[string]string{}
+	for name, startMarker := range map[string]string{
+		"load":  "async function load()",
+		"count": "async function count(delta)",
+		"clear": "$(\"clear\").addEventListener",
+	} {
+		start := strings.Index(html, startMarker)
+		if start < 0 {
+			t.Fatalf("index.html does not contain the %s fetch handler", name)
+		}
+		endMarker := "\n}\n"
+		if name == "clear" {
+			endMarker = "\n});"
+		}
+		end := strings.Index(html[start:], endMarker)
+		if end < 0 {
+			t.Fatalf("index.html does not terminate the %s fetch handler", name)
+		}
+		handlerBodies[name] = html[start : start+end]
 	}
+
+	for name, networkMessage := range map[string]string{
+		"load":  "状態を読み込めませんでした（サーバに接続できません）",
+		"count": "枚数を記録できませんでした（サーバに接続できません）",
+		"clear": "消去できませんでした（サーバに接続できません）",
+	} {
+		body := handlerBodies[name]
+		if !strings.Contains(body, want) {
+			t.Errorf("%s handler does not check r.ok and show the reason text", name)
+		}
+		if !strings.Contains(body, "try {") || !strings.Contains(body, "} catch (e) {") {
+			t.Errorf("%s handler does not catch a network-level fetch failure", name)
+		}
+		if !strings.Contains(body, "showMsg(\""+networkMessage+"\")") {
+			t.Errorf("%s handler does not show its network failure reason %q", name, networkMessage)
+		}
+		catchAt := strings.Index(body, "} catch (e) {")
+		okAt := strings.Index(body, want)
+		if catchAt < 0 || okAt < 0 || catchAt > okAt {
+			t.Errorf("%s handler does not catch fetch failures before checking r.ok", name)
+		}
+	}
+
+	loadBody := handlerBodies["load"]
 	if strings.Index(loadBody, "render()") < strings.Index(loadBody, want) {
 		t.Error("load() calls render() before checking r.ok")
-	}
-	clearStart := strings.Index(html, "$(\"clear\").addEventListener")
-	if !strings.Contains(html[clearStart:], want) {
-		t.Error("clear handler does not check r.ok and show the reason text")
 	}
 }
 
