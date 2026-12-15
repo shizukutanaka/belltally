@@ -165,11 +165,13 @@ func (s *Store) Load() (*Book, error) {
 func (s *Store) LoadWithRecovery() (*Book, *Recovery, error) {
 	b, raw, err := s.loadFile(s.Path)
 	empty := false
+	bomOnly := false
 	if err == nil {
-		if len(raw) != 0 {
+		if len(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})) != 0 {
 			return b, nil, nil
 		}
 		empty = true
+		bomOnly = len(raw) != 0
 		err = errors.New("data file is corrupted: file is empty")
 	}
 	primaryErr := err
@@ -178,7 +180,7 @@ func (s *Store) LoadWithRecovery() (*Book, *Recovery, error) {
 	backups, backupErr := s.backupFiles()
 	if backupErr != nil {
 		if errors.Is(backupErr, fs.ErrNotExist) {
-			if missing {
+			if missing || (empty && bomOnly) {
 				return &Book{}, nil, nil
 			}
 			return nil, nil, primaryErr
@@ -186,7 +188,7 @@ func (s *Store) LoadWithRecovery() (*Book, *Recovery, error) {
 		return nil, nil, fmt.Errorf("data file cannot be used and backups cannot be checked: %w", backupErr)
 	}
 	if len(backups) == 0 {
-		if missing {
+		if missing || (empty && bomOnly) {
 			return &Book{}, nil, nil
 		}
 		return nil, nil, primaryErr
@@ -195,7 +197,7 @@ func (s *Store) LoadWithRecovery() (*Book, *Recovery, error) {
 	for i := len(backups) - 1; i >= 0; i-- {
 		path := backups[i].path
 		backup, raw, err := s.loadFile(path)
-		if err != nil {
+		if err != nil || len(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})) == 0 {
 			continue
 		}
 		if err := writeFileAtomically(s.Path, raw, ".restore.tmp"); err != nil {

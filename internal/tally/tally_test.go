@@ -1344,3 +1344,69 @@ func TestStoreBackupFailureDoesNotReplacePrimary(t *testing.T) {
 		t.Errorf("primary CountOf(7, 1) after failed Save = %d, want unchanged 1", got)
 	}
 }
+
+func TestStoreRecoverySkipsEmptyBackupGenerations(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	var b Book
+	if err := b.Add(7, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Add(7, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatal(err)
+	}
+	files, err := st.backupFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("backup generations = %d, want 2", len(files))
+	}
+	if err := os.WriteFile(files[1].path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.Path, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	back, rec, err := st.LoadWithRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil || rec.BackupPath != files[0].path {
+		t.Fatalf("recovery = %+v, want older non-empty backup %s", rec, files[0].path)
+	}
+	if got := back.CountOf(7, 1); got != 1 {
+		t.Errorf("recovered CountOf(7, 1) = %d, want 1 from the older valid backup", got)
+	}
+}
+
+func TestStoreBOMOnlyPrimaryWithBackupRestores(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	var b Book
+	if err := b.Add(7, 1, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.Path, []byte("\ufeff"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	back, rec, err := st.LoadWithRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("BOM-only primary with backups was treated as an empty tally instead of recovered")
+	}
+	if got := back.CountOf(7, 1); got != 4 {
+		t.Errorf("recovered CountOf(7, 1) = %d, want 4", got)
+	}
+}
