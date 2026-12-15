@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,5 +188,59 @@ func TestIndexFetchHandlersSurfaceErrors(t *testing.T) {
 	clearStart := strings.Index(html, "$(\"clear\").addEventListener")
 	if !strings.Contains(html[clearStart:], want) {
 		t.Error("clear handler does not check r.ok and show the reason text")
+	}
+}
+
+func countTotal(t *testing.T, h http.Handler) int {
+	t.Helper()
+	rr := serveRequest(t, h, http.MethodGet, "/api/state", "127.0.0.1:8781", "", "")
+	requireStatus(t, rr, http.StatusOK)
+	var v stateView
+	if err := json.Unmarshal(rr.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v.Summary.TotalCount
+}
+
+func TestCountRejectsSecondJSONValue(t *testing.T) {
+	h := testHandler(t)
+	seed := `{"company":5,"points":1,"delta":2}`
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", seed)
+	requireStatus(t, rr, http.StatusOK)
+	if got := countTotal(t, h); got != 2 {
+		t.Fatalf("seeded total count = %d, want 2", got)
+	}
+
+	body := `{"company":5,"points":1,"delta":3} {"company":5,"points":1,"delta":100}`
+	rr = serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "exactly one JSON value") {
+		t.Errorf("body = %q, want the single-JSON rejection reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 2 {
+		t.Errorf("total count after rejected request = %d, want unchanged 2", got)
+	}
+}
+
+func TestCountRejectsTrailingGarbage(t *testing.T) {
+	h := testHandler(t)
+	body := `{"company":5,"points":1,"delta":3} GARBAGE`
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "exactly one JSON value") {
+		t.Errorf("body = %q, want the single-JSON rejection reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 0 {
+		t.Errorf("total count after rejected request = %d, want unchanged 0", got)
+	}
+}
+
+func TestCountAllowsTrailingWhitespace(t *testing.T) {
+	h := testHandler(t)
+	body := `{"company":5,"points":1,"delta":3}` + " \n\t"
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusOK)
+	if got := countTotal(t, h); got != 3 {
+		t.Errorf("total count after whitespace-terminated request = %d, want 3", got)
 	}
 }

@@ -214,8 +214,18 @@ func (s *server) routes() http.Handler {
 			Points  float64 `json:"points"`
 			Delta   int     `json:"delta"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		if err := dec.Decode(&req); err != nil {
 			writeErr(w, 400, err)
+			return
+		}
+		var extra any
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+			if err != nil {
+				writeErr(w, 400, fmt.Errorf("request body must contain exactly one JSON value: %w", err))
+			} else {
+				writeErr(w, 400, errors.New("request body must contain exactly one JSON value"))
+			}
 			return
 		}
 		if req.Delta == 0 || req.Delta > 1000 || req.Delta < -1000 {
