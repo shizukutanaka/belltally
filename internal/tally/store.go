@@ -9,6 +9,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 )
 
 // Store is the on-disk tally: a single JSON file in the user's own
@@ -52,24 +55,176 @@ func OpenStore() (*Store, error) {
 	return &Store{Path: filepath.Join(dir, "belltally.json")}, nil
 }
 
-// Load reads the book. A missing file is an empty book, not an error.
-func (s *Store) Load() (*Book, error) {
-	info, err := os.Stat(s.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return &Book{}, nil
+const backupGenerations = 10
+
+type backupFile struct {
+	path   string
+	number int
+}
+
+func (s *Store) backupDir() string {
+	return filepath.Join(filepath.Dir(s.Path), "backups")
+}
+
+func backupNumber(name string) (int, bool) {
+	if !strings.HasPrefix(name, "belltally-") || !strings.HasSuffix(name, ".json") {
+		return 0, false
 	}
+	digits := strings.TrimSuffix(strings.TrimPrefix(name, "belltally-"), ".json")
+	if len(digits) < 6 {
+		return 0, false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func (s *Store) backupFiles() ([]backupFile, error) {
+	entries, err := os.ReadDir(s.backupDir())
 	if err != nil {
 		return nil, err
+	}
+	files := make([]backupFile, 0, len(entries))
+	for _, entry := range entries {
+		n, ok := backupNumber(entry.Name())
+		if !ok {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, backupFile{path: filepath.Join(s.backupDir(), entry.Name()), number: n})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].number < files[j].number })
+	return files, nil
+}
+
+func writeFileAtomically(path string, raw []byte, tmpSuffix string) error {
+	tmp := path + tmpSuffix
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (s *Store) writeBackup(raw []byte) error {
+	if err := os.MkdirAll(s.backupDir(), 0o755); err != nil {
+		return err
+	}
+	files, err := s.backupFiles()
+	if err != nil {
+		return err
+	}
+	next := 1
+	if len(files) != 0 {
+		next = files[len(files)-1].number + 1
+		if next < 0 {
+			return errors.New("backup generation number overflowed")
+		}
+	}
+	path := filepath.Join(s.backupDir(), fmt.Sprintf("belltally-%06d.json", next))
+	if err := writeFileAtomically(path, raw, ".tmp"); err != nil {
+		return err
+	}
+	files = append(files, backupFile{path: path, number: next})
+	for len(files) > backupGenerations {
+		oldest := files[0]
+		if err := os.Remove(oldest.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("old backup %s could not be removed: %w", oldest.path, err)
+		}
+		files = files[1:]
+	}
+	return nil
+}
+
+type Recovery struct {
+	BackupPath string
+	Cause      string
+}
+
+// Load reads the book. A missing file is an empty book, not an error,
+// unless a backup exists — a missing primary file with backups means
+// the tally was probably deleted or lost, so it is restored instead.
+func (s *Store) Load() (*Book, error) {
+	b, _, err := s.LoadWithRecovery()
+	return b, err
+}
+
+func (s *Store) LoadWithRecovery() (*Book, *Recovery, error) {
+	b, raw, err := s.loadFile(s.Path)
+	empty := false
+	bomOnly := false
+	if err == nil {
+		if len(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})) != 0 {
+			return b, nil, nil
+		}
+		empty = true
+		bomOnly = len(raw) != 0
+		err = errors.New("data file is corrupted: file is empty")
+	}
+	primaryErr := err
+	missing := errors.Is(primaryErr, fs.ErrNotExist)
+
+	backups, backupErr := s.backupFiles()
+	if backupErr != nil {
+		if errors.Is(backupErr, fs.ErrNotExist) {
+			if missing || (empty && bomOnly) {
+				return &Book{}, nil, nil
+			}
+			return nil, nil, primaryErr
+		}
+		return nil, nil, fmt.Errorf("data file cannot be used and backups cannot be checked: %w", backupErr)
+	}
+	if len(backups) == 0 {
+		if missing || (empty && bomOnly) {
+			return &Book{}, nil, nil
+		}
+		return nil, nil, primaryErr
+	}
+
+	for i := len(backups) - 1; i >= 0; i-- {
+		path := backups[i].path
+		backup, raw, err := s.loadFile(path)
+		if err != nil || len(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})) == 0 {
+			continue
+		}
+		if err := writeFileAtomically(s.Path, raw, ".restore.tmp"); err != nil {
+			return nil, nil, fmt.Errorf("data file cannot be used and backup %s could not be restored: %w", path, err)
+		}
+		return backup, &Recovery{BackupPath: path, Cause: primaryErr.Error()}, nil
+	}
+	if missing {
+		return nil, nil, errors.New("data file is missing and no usable backup remains")
+	}
+	if empty {
+		return nil, nil, errors.New("data file is empty and no usable backup remains")
+	}
+	return nil, nil, fmt.Errorf("%w; no usable backup remains", primaryErr)
+}
+
+func (s *Store) loadFile(path string) (*Book, []byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
 	}
 	if info.Size() > maxFileSizeBytes {
-		return nil, fmt.Errorf("data file is corrupted: file size %d exceeds limit %d", info.Size(), maxFileSizeBytes)
+		return nil, nil, fmt.Errorf("data file is corrupted: file size %d exceeds limit %d", info.Size(), maxFileSizeBytes)
 	}
-	raw, err := os.ReadFile(s.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return &Book{}, nil
-	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// A data file hand-edited in a Windows text editor may carry a
 	// UTF-8 BOM. The BOM holds no information, and rejecting the file
@@ -78,37 +233,37 @@ func (s *Store) Load() (*Book, error) {
 	// the same tolerance Load already extends to hand-edited files
 	// by re-canonicalising their entries. The content after the BOM
 	// is parsed and validated exactly as before.
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	if len(raw) == 0 {
-		return &Book{}, nil
+	parseRaw := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	if len(parseRaw) == 0 {
+		return &Book{}, raw, nil
 	}
 	var f fileFormat
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("data file is corrupted: %w", err)
+	if err := json.Unmarshal(parseRaw, &f); err != nil {
+		return nil, nil, fmt.Errorf("data file is corrupted: %w", err)
 	}
 	if f.Version != currentFileVersion {
-		return nil, fmt.Errorf("unsupported data file version %d: this version of BellTally supports version %d", f.Version, currentFileVersion)
+		return nil, nil, fmt.Errorf("unsupported data file version %d: this version of BellTally supports version %d", f.Version, currentFileVersion)
 	}
 	if f.Book == nil {
-		return &Book{}, nil
+		return &Book{}, raw, nil
 	}
 	if len(f.Book.Entries) > maxEntries {
-		return nil, fmt.Errorf("data file is corrupted: entry count %d exceeds limit %d", len(f.Book.Entries), maxEntries)
+		return nil, nil, fmt.Errorf("data file is corrupted: entry count %d exceeds limit %d", len(f.Book.Entries), maxEntries)
 	}
 	for i, e := range f.Book.Entries {
 		if err := validateEntry(i, e); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	entries, err := normalizeEntries(f.Book.Entries)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := validateAggregateLimits(entries); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	f.Book.Entries = entries
-	return f.Book, nil
+	return f.Book, raw, nil
 }
 
 // normalizeEntries folds every entry through the consolidation rules
@@ -263,6 +418,10 @@ func (s *Store) Save(b *Book) error {
 	tmp := s.Path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return err
+	}
+	if err := s.writeBackup(raw); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("automatic backup failed: %w", err)
 	}
 	return os.Rename(tmp, s.Path)
 }

@@ -244,3 +244,39 @@ func TestCountAllowsTrailingWhitespace(t *testing.T) {
 		t.Errorf("total count after whitespace-terminated request = %d, want 3", got)
 	}
 }
+
+func TestStateRestoresBackupAndReturnsNotice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "belltally.json")
+	st := &tally.Store{Path: path}
+	var b tally.Book
+	if err := b.Add(7, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := (&server{store: st}).routes()
+	rr := serveRequest(t, h, http.MethodGet, "/api/state", "127.0.0.1:8781", "", "")
+	requireStatus(t, rr, http.StatusOK)
+	var v stateView
+	if err := json.Unmarshal(rr.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Summary.TotalCount != 2 {
+		t.Errorf("total count after recovery = %d, want 2", v.Summary.TotalCount)
+	}
+	if !strings.Contains(v.Notice, "自動控え") || !strings.Contains(v.Notice, "復旧しました") {
+		t.Errorf("notice = %q, want a user-visible automatic backup recovery notice", v.Notice)
+	}
+}
+
+func TestIndexDisplaysRecoveryNotice(t *testing.T) {
+	html := string(indexHTML)
+	if !strings.Contains(html, "if (state.notice)") || !strings.Contains(html, "showMsg(state.notice)") {
+		t.Error("index.html does not display a recovery notice returned in state")
+	}
+}

@@ -143,6 +143,10 @@ function currentCount() {
 }
 
 function render() {
+  if (state.notice) {
+    showMsg(state.notice);
+    state.notice = "";
+  }
   // company grid
   const grid = $("companies");
   grid.innerHTML = "";
