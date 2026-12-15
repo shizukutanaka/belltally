@@ -34,13 +34,15 @@
 
 ## データの置き場所
 
-集計データは端末内の1ファイルだけに保存されます。外部に送信されることはありません。
+集計データの本体は端末内の1ファイルに保存され、その自動控えだけが同じ端末内に保持されます。外部に送信されることはありません。
 
 - 既定: OS のユーザー設定フォルダ配下の `BellTally/belltally.json`
   - Windows: `%APPDATA%\BellTally\belltally.json`
   - macOS: `~/Library/Application Support/BellTally/belltally.json`
   - Linux: `~/.config/BellTally/belltally.json`
 - 環境変数 `BELLTALLY_DATA_DIR` を指定すると、そのフォルダに保存します。
+
+保存のたびに、同じデータフォルダ内の `backups` フォルダへ自動控えを残します。控えは最大10世代で、古いものから自動的に消えます。`belltally.json` が壊れている、読めない、または無い場合は、次にデータを読み込むときに最新の正常な控えから自動的に復旧し、その旨を画面またはターミナルに表示します。利用者が手でファイルをコピーする必要はありません。使える控えが無い場合は、黙って空の集計で始めずにエラーを表示します。
 
 ## ビルド
 

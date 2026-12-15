@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -86,6 +87,7 @@ type stateView struct {
 	Entries   []tally.Entry `json:"entries"`
 	Companies []companyView `json:"companies"`
 	Summary   summaryView   `json:"summary"`
+	Notice    string        `json:"notice,omitempty"`
 }
 
 type companyView struct {
@@ -150,6 +152,30 @@ func buildState(b *tally.Book) stateView {
 	return v
 }
 
+func recoveryNotice(rec *tally.Recovery) string {
+	if rec == nil {
+		return ""
+	}
+	return fmt.Sprintf("データファイルが読めなかったため、自動控え（%s）から復旧しました。内容を確認してください。", filepath.Base(rec.BackupPath))
+}
+
+func (s *server) loadBook() (*tally.Book, string, error) {
+	b, rec, err := s.store.LoadWithRecovery()
+	if err != nil {
+		return nil, "", err
+	}
+	if rec != nil {
+		fmt.Fprintf(os.Stderr, "belltally: データファイルが読めなかったため、自動控え %s から復旧しました（原因: %s）\n", rec.BackupPath, rec.Cause)
+	}
+	return b, recoveryNotice(rec), nil
+}
+
+func stateWithNotice(b *tally.Book, notice string) stateView {
+	v := buildState(b)
+	v.Notice = notice
+	return v
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
@@ -199,12 +225,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		b, err := s.store.Load()
+		b, notice, err := s.loadBook()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
-		writeJSON(w, 200, buildState(b))
+		writeJSON(w, 200, stateWithNotice(b, notice))
 	})
 	mux.HandleFunc("POST /api/count", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -232,7 +258,7 @@ func (s *server) routes() http.Handler {
 			writeErr(w, 400, errors.New("delta must be between -1000 and 1000, excluding 0"))
 			return
 		}
-		b, err := s.store.Load()
+		b, notice, err := s.loadBook()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
@@ -245,7 +271,7 @@ func (s *server) routes() http.Handler {
 			writeErr(w, 500, err)
 			return
 		}
-		writeJSON(w, 200, buildState(b))
+		writeJSON(w, 200, stateWithNotice(b, notice))
 	})
 	mux.HandleFunc("POST /api/clear", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -260,7 +286,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/export.csv", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		b, err := s.store.Load()
+		b, _, err := s.loadBook()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
@@ -330,9 +356,12 @@ func cliSummary() error {
 	if err != nil {
 		return err
 	}
-	b, err := st.Load()
+	b, rec, err := st.LoadWithRecovery()
 	if err != nil {
 		return err
+	}
+	if rec != nil {
+		fmt.Fprintln(os.Stderr, "belltally:", recoveryNotice(rec))
 	}
 	s := b.Summarize()
 	for _, d := range s.Companies {
@@ -350,9 +379,12 @@ func cliExport(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := st.Load()
+	b, rec, err := st.LoadWithRecovery()
 	if err != nil {
 		return err
+	}
+	if rec != nil {
+		fmt.Fprintln(os.Stderr, "belltally:", recoveryNotice(rec))
 	}
 	raw := tally.ExportCSV(b)
 	if len(args) > 1 {
