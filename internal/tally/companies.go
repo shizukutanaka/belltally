@@ -11,8 +11,12 @@ type Company struct {
 	Note       string `json:"note,omitempty"`
 }
 
+// CompanyMasterVersion identifies the edition of the built-in Bellmark
+// sponsor master.
+const CompanyMasterVersion = "2026年11月時点"
+
 // Companies is the built-in master of current Bellmark sponsor
-// companies (ベルマーク教育助成財団の協賛会社一覧に基づく、2026年11月時点).
+// companies (ベルマーク教育助成財団の協賛会社一覧に基づく).
 // Numbers that are currently unassigned are simply absent; the UI
 // still accepts any number so a stale master never blocks counting.
 var Companies = []Company{

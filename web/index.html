@@ -96,6 +96,7 @@
 
   <section id="summary-section">
     <h2>集計結果（会社別・点数別）</h2>
+    <p class="kbd-hint">企業番号名簿: <span id="company-master-version"></span>（最新の参加状況は財団の公式情報で確認してください）</p>
     <table id="summary">
       <thead><tr><th>企業番号</th><th class="name">会社名</th><th>点数</th><th>枚数</th><th>点数小計</th></tr></thead>
       <tbody></tbody>
@@ -143,6 +144,7 @@ function currentCount() {
 }
 
 function render() {
+  $("company-master-version").textContent = state.company_master_version || "不明";
   if (state.notice) {
     showMsg(state.notice);
     state.notice = "";

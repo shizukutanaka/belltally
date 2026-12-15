@@ -84,10 +84,11 @@ type server struct {
 // stateView is what the UI renders: the raw entries, the aggregated
 // summary, and the company master.
 type stateView struct {
-	Entries   []tally.Entry `json:"entries"`
-	Companies []companyView `json:"companies"`
-	Summary   summaryView   `json:"summary"`
-	Notice    string        `json:"notice,omitempty"`
+	Entries              []tally.Entry `json:"entries"`
+	Companies            []companyView `json:"companies"`
+	Summary              summaryView   `json:"summary"`
+	CompanyMasterVersion string        `json:"company_master_version"`
+	Notice               string        `json:"notice,omitempty"`
 }
 
 type companyView struct {
@@ -134,7 +135,7 @@ func buildState(b *tally.Book) stateView {
 		}
 		sv.Companies = append(sv.Companies, sc)
 	}
-	v := stateView{Summary: sv}
+	v := stateView{Summary: sv, CompanyMasterVersion: tally.CompanyMasterVersion}
 	v.Entries = b.Entries
 	if v.Entries == nil {
 		v.Entries = []tally.Entry{}
