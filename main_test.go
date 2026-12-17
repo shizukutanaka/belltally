@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -351,5 +352,54 @@ func TestIndexDisplaysRecoveryNotice(t *testing.T) {
 	html := string(indexHTML)
 	if !strings.Contains(html, "if (state.notice)") || !strings.Contains(html, "showMsg(state.notice)") {
 		t.Error("index.html does not display a recovery notice returned in state")
+	}
+}
+
+func seedCount(t *testing.T, h http.Handler, delta int) {
+	t.Helper()
+	body := fmt.Sprintf(`{"company":5,"points":1,"delta":%d}`, delta)
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusOK)
+}
+
+func TestClearRejectsNonWhitespaceBody(t *testing.T) {
+	for _, body := range []string{"garbage", `{"confirm":false}`} {
+		t.Run(body, func(t *testing.T) {
+			h := testHandler(t)
+			seedCount(t, h, 2)
+			if got := countTotal(t, h); got != 2 {
+				t.Fatalf("seeded total count = %d, want 2", got)
+			}
+
+			rr := serveRequest(t, h, http.MethodPost, "/api/clear", "127.0.0.1:8781", "", body)
+			requireStatus(t, rr, http.StatusBadRequest)
+			if !strings.Contains(rr.Body.String(), "empty or whitespace only") {
+				t.Errorf("/api/clear rejection body = %q, want the whitespace-only contract reason", rr.Body.String())
+			}
+			if got := countTotal(t, h); got != 2 {
+				t.Errorf("total count after rejected clear = %d, want unchanged 2", got)
+			}
+		})
+	}
+}
+
+func TestClearAllowsEmptyOrWhitespaceBody(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":      "",
+		"whitespace": " \r\n\t",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := testHandler(t)
+			seedCount(t, h, 2)
+			if got := countTotal(t, h); got != 2 {
+				t.Fatalf("seeded total count = %d, want 2", got)
+			}
+
+			rr := serveRequest(t, h, http.MethodPost, "/api/clear", "127.0.0.1:8781", "", body)
+			requireStatus(t, rr, http.StatusOK)
+			if got := countTotal(t, h); got != 0 {
+				t.Errorf("total count after clear = %d, want 0", got)
+			}
+		})
 	}
 }

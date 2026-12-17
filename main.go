@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -277,6 +278,19 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/clear", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if err != nil {
+			writeErr(w, 400, fmt.Errorf("could not read request body: %w", err))
+			return
+		}
+		if len(body) > 1<<20 {
+			writeErr(w, 400, errors.New("request body is too large"))
+			return
+		}
+		if len(bytes.TrimSpace(body)) != 0 {
+			writeErr(w, 400, errors.New("request body must be empty or whitespace only"))
+			return
+		}
 		b := &tally.Book{}
 		if err := s.store.Save(b); err != nil {
 			writeErr(w, 500, err)
