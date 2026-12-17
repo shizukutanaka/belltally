@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -401,5 +402,56 @@ func TestClearAllowsEmptyOrWhitespaceBody(t *testing.T) {
 				t.Errorf("total count after clear = %d, want 0", got)
 			}
 		})
+	}
+}
+
+var errTestBodyRead = errors.New("test body read error")
+
+type errReadCloser struct{}
+
+func (errReadCloser) Read([]byte) (int, error) {
+	return 0, errTestBodyRead
+}
+
+func (errReadCloser) Close() error {
+	return nil
+}
+
+func TestClearReadErrorDoesNotErase(t *testing.T) {
+	h := testHandler(t)
+	seedCount(t, h, 2)
+	if got := countTotal(t, h); got != 2 {
+		t.Fatalf("seeded total count = %d, want 2", got)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/clear", nil)
+	req.Host = "127.0.0.1:8781"
+	req.Body = errReadCloser{}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "could not read request body") {
+		t.Errorf("/api/clear read-error body = %q, want the read failure reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 2 {
+		t.Errorf("total count after unreadable clear body = %d, want unchanged 2", got)
+	}
+}
+
+func TestClearRejectsOversizedBody(t *testing.T) {
+	h := testHandler(t)
+	seedCount(t, h, 2)
+	if got := countTotal(t, h); got != 2 {
+		t.Fatalf("seeded total count = %d, want 2", got)
+	}
+
+	rr := serveRequest(t, h, http.MethodPost, "/api/clear", "127.0.0.1:8781", "", strings.Repeat(" ", (1<<20)+1))
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "too large") {
+		t.Errorf("/api/clear oversized-body rejection = %q, want the size reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 2 {
+		t.Errorf("total count after oversized clear body = %d, want unchanged 2", got)
 	}
 }
