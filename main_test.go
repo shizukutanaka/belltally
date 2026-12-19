@@ -320,6 +320,48 @@ func TestCountAllowsTrailingWhitespace(t *testing.T) {
 	}
 }
 
+func TestCountRejectsOversizedBodyHidingSecondJSONValue(t *testing.T) {
+	h := testHandler(t)
+	seedCount(t, h, 2)
+	body := `{"company":5,"points":1,"delta":3}` + strings.Repeat(" ", 1<<20) + `{"company":5,"points":1,"delta":100}`
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "too large") {
+		t.Errorf("oversized /api/count rejection body = %q, want the size reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 2 {
+		t.Errorf("total count after oversized request with a second JSON value = %d, want unchanged 2", got)
+	}
+}
+
+func TestCountRejectsOversizedBodyHidingTrailingGarbage(t *testing.T) {
+	h := testHandler(t)
+	seedCount(t, h, 2)
+	body := `{"company":5,"points":1,"delta":3}` + strings.Repeat(" ", 1<<20) + "garbage"
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "too large") {
+		t.Errorf("oversized /api/count rejection body = %q, want the size reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 2 {
+		t.Errorf("total count after oversized request with trailing garbage = %d, want unchanged 2", got)
+	}
+}
+
+func TestCountRejectsOversizedWhitespaceOnlyTail(t *testing.T) {
+	h := testHandler(t)
+	seedCount(t, h, 2)
+	body := `{"company":5,"points":1,"delta":3}` + strings.Repeat(" ", 1<<20)
+	rr := serveRequest(t, h, http.MethodPost, "/api/count", "127.0.0.1:8781", "", body)
+	requireStatus(t, rr, http.StatusBadRequest)
+	if !strings.Contains(rr.Body.String(), "too large") {
+		t.Errorf("oversized /api/count rejection body = %q, want the size reason", rr.Body.String())
+	}
+	if got := countTotal(t, h); got != 2 {
+		t.Errorf("total count after oversized whitespace-terminated request = %d, want unchanged 2", got)
+	}
+}
+
 func TestStateRestoresBackupAndReturnsNotice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "belltally.json")
 	st := &tally.Store{Path: path}
