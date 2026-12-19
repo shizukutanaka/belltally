@@ -242,7 +242,16 @@ func (s *server) routes() http.Handler {
 			Points  float64 `json:"points"`
 			Delta   int     `json:"delta"`
 		}
-		dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if err != nil {
+			writeErr(w, 400, fmt.Errorf("could not read request body: %w", err))
+			return
+		}
+		if len(body) > 1<<20 {
+			writeErr(w, 400, errors.New("request body is too large"))
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(body))
 		if err := dec.Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
