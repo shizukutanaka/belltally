@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCanonicalMerges(t *testing.T) {
@@ -316,6 +318,128 @@ func TestStoreLoadRejectsTooManyEntries(t *testing.T) {
 	if !strings.Contains(err.Error(), "data file is corrupted") || !strings.Contains(err.Error(), "entry count 100001 exceeds limit 100000") {
 		t.Errorf("Load error = %q, want corruption reason for entry count limit", err)
 	}
+}
+
+func writePaddedEmptyBookFile(t *testing.T, path string, size int) {
+	t.Helper()
+	prefix := `{"version":1,"book":{"entries":[]}}`
+	if size < len(prefix) {
+		t.Fatalf("padded file size %d is smaller than the JSON prefix %d", size, len(prefix))
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(prefix); err != nil {
+		t.Fatal(err)
+	}
+	padding := strings.Repeat(" ", 64*1024)
+	for remaining := size - len(prefix); remaining > 0; {
+		n := len(padding)
+		if remaining < n {
+			n = remaining
+		}
+		if _, err := f.WriteString(padding[:n]); err != nil {
+			t.Fatal(err)
+		}
+		remaining -= n
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func whileFileGrows(t *testing.T, path string, growth int, run func()) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := strings.Repeat(" ", growth)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		close(started)
+		time.Sleep(100 * time.Microsecond)
+		if _, err := f.WriteString(padding); err != nil {
+			done <- err
+			return
+		}
+		done <- f.Close()
+	}()
+	<-started
+	run()
+	if err := <-done; err != nil {
+		t.Fatalf("growth writer failed: %v", err)
+	}
+}
+
+func TestStoreLoadRejectsFileThatGrowsPastSizeLimit(t *testing.T) {
+	// The append and the read are deliberately concurrent, so a single
+	// attempt can either win the race (the stat already sees the grown
+	// file) or miss it (the read finishes before the writer runs). Retry
+	// until the read-side check is the one that rejects the file; accepting
+	// a statically oversized answer here would not pin the post-stat path.
+	for attempt := 0; attempt < 5; attempt++ {
+		st := &Store{Path: filepath.Join(t.TempDir(), "belltally.json")}
+		initial := maxFileSizeBytes - 256*1024
+		growth := 1024 * 1024
+		writePaddedEmptyBookFile(t, st.Path, initial)
+
+		var loadErr error
+		whileFileGrows(t, st.Path, growth, func() {
+			_, loadErr = st.Load()
+		})
+		if loadErr != nil && strings.Contains(loadErr.Error(), "file grew beyond size limit") && strings.Contains(loadErr.Error(), "while reading") {
+			if !strings.Contains(loadErr.Error(), "data file is corrupted") {
+				t.Fatalf("growth rejection = %q, want data file corruption reason", loadErr)
+			}
+			return
+		}
+		if loadErr != nil && !strings.Contains(loadErr.Error(), "exceeds limit") {
+			t.Fatalf("Load failed for a reason other than the file size limit: %v", loadErr)
+		}
+	}
+	t.Fatal("could not exercise a file growing past 32MiB after the initial size check")
+}
+
+func TestStoreRecoverySkipsBackupThatGrowsPastSizeLimit(t *testing.T) {
+	// As above, the writer can occasionally miss the read entirely. The
+	// externally visible symmetry being pinned is that the oversized newest
+	// backup is not restored; the older valid backup is used instead.
+	for attempt := 0; attempt < 5; attempt++ {
+		dir := t.TempDir()
+		st := &Store{Path: filepath.Join(dir, "belltally.json")}
+		if err := os.WriteFile(st.Path, []byte("not json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(st.backupDir(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		olderPath := filepath.Join(st.backupDir(), "belltally-000001.json")
+		older := `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":1}]}}`
+		if err := os.WriteFile(olderPath, []byte(older), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		newerPath := filepath.Join(st.backupDir(), "belltally-000002.json")
+		initial := maxFileSizeBytes - 256*1024
+		growth := 1024 * 1024
+		writePaddedEmptyBookFile(t, newerPath, initial)
+
+		var back *Book
+		var rec *Recovery
+		var loadErr error
+		whileFileGrows(t, newerPath, growth, func() {
+			back, rec, loadErr = st.LoadWithRecovery()
+		})
+		if loadErr != nil {
+			t.Fatalf("LoadWithRecovery with a valid older backup: %v", loadErr)
+		}
+		if rec != nil && rec.BackupPath == olderPath && back.CountOf(7, 1) == 1 {
+			return
+		}
+	}
+	t.Fatal("oversized newer backup was restored, or the growth writer missed every read")
 }
 
 func TestStoreLoadRejectsOversizedFile(t *testing.T) {
