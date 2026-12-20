@@ -109,7 +109,7 @@ BellTally（ベルマーク集計カウンター）の全機能・到達方法�
 
 ## 4. 確かめ方
 
-- テスト全走: `go test ./...`（トップレベルの Test 関数は 68 件。内訳はルートの `main_test.go` 17 件＋`internal/tally/tally_test.go` 51 件）。上限の境界は `TestAddRejectsPointsOverCap` / `TestStoreLoadRejectsTooManyEntries` / `TestStoreSaveLargestBookStaysBelowFileSizeLimit` などのテスト名で引ける。
+- テスト全走: `go test ./...`（トップレベルの Test 関数は 77 件。内訳はルートの `main_test.go` 24 件＋`internal/tally/tally_test.go` 53 件）。上限の境界は `TestAddRejectsPointsOverCap` / `TestStoreLoadRejectsTooManyEntries` / `TestStoreSaveLargestBookStaysBelowFileSizeLimit` などのテスト名で引ける。
 - UI の識別子: `grep -n 'id="' web/index.html` で要素 id の一覧、`grep -n 'POINT_PRESETS' web/index.html` でプリセットを数え直せる。
 - API の入口: `grep -n 'mux.HandleFunc' main.go`。
 - 上限値: `grep -n 'maxPointsHalf\|maxCount\|maxEntries\|maxFileSizeBytes' internal/tally/store.go` の const ブロックが正。
