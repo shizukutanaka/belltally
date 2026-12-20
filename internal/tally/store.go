@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -222,9 +223,19 @@ func (s *Store) loadFile(path string) (*Book, []byte, error) {
 	if info.Size() > maxFileSizeBytes {
 		return nil, nil, fmt.Errorf("data file is corrupted: file size %d exceeds limit %d", info.Size(), maxFileSizeBytes)
 	}
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxFileSizeBytes+1))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(raw) > maxFileSizeBytes {
+		return nil, nil, fmt.Errorf("data file is corrupted: file grew beyond size limit %d while reading", maxFileSizeBytes)
 	}
 	// A data file hand-edited in a Windows text editor may carry a
 	// UTF-8 BOM. The BOM holds no information, and rejecting the file
