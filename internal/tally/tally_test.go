@@ -977,6 +977,151 @@ func TestStoreLoadRejectsUnsupportedOrMissingVersion(t *testing.T) {
 	}
 }
 
+func TestStoreLoadRejectsMissingOrNullBook(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"missing book", `{"version":1}`},
+		{"explicit null book", `{"version":1,"book":null}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := st.Load()
+			if err == nil {
+				t.Fatal("Load succeeded, want missing-book corruption error")
+			}
+			if !strings.Contains(err.Error(), "data file is corrupted") {
+				t.Errorf("Load error = %q, want corruption error", err)
+			}
+			if !strings.Contains(err.Error(), "book") {
+				t.Errorf("Load error = %q, want missing book named as the reason", err)
+			}
+		})
+	}
+}
+
+func TestStoreRestoresMissingBookPrimaryFromBackup(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"missing book", `{"version":1}`},
+		{"explicit null book", `{"version":1,"book":null}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			var b Book
+			if err := b.Add(7, 1, 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Save(&b); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			back, rec, err := st.LoadWithRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec == nil {
+				t.Fatal("missing-book primary was not restored from backup")
+			}
+			if got := back.CountOf(7, 1); got != 5 {
+				t.Errorf("recovered CountOf(7, 1) = %d, want 5", got)
+			}
+			if !strings.Contains(rec.Cause, "book") {
+				t.Errorf("recovery cause = %q, want the missing book named as the reason", rec.Cause)
+			}
+		})
+	}
+}
+
+func TestStoreRecoverySkipsMissingBookBackups(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"missing book", `{"version":1}`},
+		{"explicit null book", `{"version":1,"book":null}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			var b Book
+			if err := b.Add(7, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Save(&b); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Add(7, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Save(&b); err != nil {
+				t.Fatal(err)
+			}
+			files, err := st.backupFiles()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 2 {
+				t.Fatalf("backup generations = %d, want 2", len(files))
+			}
+			if err := os.WriteFile(files[1].path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			back, rec, err := st.LoadWithRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec == nil || rec.BackupPath != files[0].path {
+				t.Fatalf("recovery = %+v, want older valid backup %s", rec, files[0].path)
+			}
+			if got := back.CountOf(7, 1); got != 1 {
+				t.Errorf("recovered CountOf(7, 1) = %d, want 1 from the older valid backup", got)
+			}
+		})
+	}
+}
+
+func TestStoreLoadAcceptsNullEntriesAndNormalBook(t *testing.T) {
+	cases := []struct {
+		name      string
+		json      string
+		wantCount int
+	}{
+		{"null entries", `{"version":1,"book":{"entries":null}}`, 0},
+		{"normal entries", `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":3}]}}`, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Store{Path: t.TempDir() + "/belltally.json"}
+			if err := os.WriteFile(st.Path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			b, err := st.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := b.CountOf(7, 1); got != tc.wantCount {
+				t.Errorf("CountOf(7, 1) = %d, want %d", got, tc.wantCount)
+			}
+		})
+	}
+}
+
 func TestAddRejectsNewPileOverEntryLimit(t *testing.T) {
 	fill := func(n int) Book {
 		var b Book
