@@ -256,7 +256,7 @@ func (s *Store) loadFile(path string) (*Book, []byte, error) {
 		return nil, nil, fmt.Errorf("unsupported data file version %d: this version of BellTally supports version %d", f.Version, currentFileVersion)
 	}
 	if f.Book == nil {
-		return &Book{}, raw, nil
+		return nil, nil, errors.New("data file is corrupted: book is missing or null, want an object")
 	}
 	if len(f.Book.Entries) > maxEntries {
 		return nil, nil, fmt.Errorf("data file is corrupted: entry count %d exceeds limit %d", len(f.Book.Entries), maxEntries)
