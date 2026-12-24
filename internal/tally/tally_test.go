@@ -1005,6 +1005,51 @@ func TestStoreLoadRejectsMissingOrNullBook(t *testing.T) {
 	}
 }
 
+func TestStoreLoadRejectsMissingEntriesKey(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	if err := os.WriteFile(st.Path, []byte(`{"version":1,"book":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Load()
+	if err == nil {
+		t.Fatal("Load accepted a book without an entries key, want corrupted data error")
+	}
+	if !strings.Contains(err.Error(), "data file is corrupted") {
+		t.Errorf("Load error = %q, want corruption error", err)
+	}
+	if !strings.Contains(err.Error(), "book.entries is missing") || !strings.Contains(err.Error(), "array or null") {
+		t.Errorf("Load error = %q, want missing entries named as the reason with the accepted shapes", err)
+	}
+}
+
+func TestStoreRestoresMissingEntriesPrimaryFromBackup(t *testing.T) {
+	st := &Store{Path: t.TempDir() + "/belltally.json"}
+	var b Book
+	if err := b.Add(7, 1, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.Path, []byte(`{"version":1,"book":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	back, rec, err := st.LoadWithRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("missing-entries primary was not restored from backup")
+	}
+	if got := back.CountOf(7, 1); got != 5 {
+		t.Errorf("recovered CountOf(7, 1) = %d, want 5", got)
+	}
+	if !strings.Contains(rec.Cause, "book.entries is missing") {
+		t.Errorf("recovery cause = %q, want the missing entries key named as the reason", rec.Cause)
+	}
+}
+
 func TestStoreRestoresMissingBookPrimaryFromBackup(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1103,6 +1148,7 @@ func TestStoreLoadAcceptsNullEntriesAndNormalBook(t *testing.T) {
 		wantCount int
 	}{
 		{"null entries", `{"version":1,"book":{"entries":null}}`, 0},
+		{"empty entries", `{"version":1,"book":{"entries":[]}}`, 0},
 		{"normal entries", `{"version":1,"book":{"entries":[{"company":7,"points_half":2,"count":3}]}}`, 3},
 	}
 	for _, tc := range cases {
