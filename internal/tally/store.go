@@ -28,6 +28,15 @@ type fileFormat struct {
 	Book    *Book `json:"book"`
 }
 
+type loadFileFormat struct {
+	Version int       `json:"version"`
+	Book    *loadBook `json:"book"`
+}
+
+type loadBook struct {
+	Entries json.RawMessage `json:"entries"`
+}
+
 // DataDir returns BellTally's data directory, honouring
 // BELLTALLY_DATA_DIR, then the platform convention via
 // os.UserConfigDir (%APPDATA%\BellTally on Windows,
@@ -248,7 +257,7 @@ func (s *Store) loadFile(path string) (*Book, []byte, error) {
 	if len(parseRaw) == 0 {
 		return &Book{}, raw, nil
 	}
-	var f fileFormat
+	var f loadFileFormat
 	if err := json.Unmarshal(parseRaw, &f); err != nil {
 		return nil, nil, fmt.Errorf("data file is corrupted: %w", err)
 	}
@@ -258,23 +267,30 @@ func (s *Store) loadFile(path string) (*Book, []byte, error) {
 	if f.Book == nil {
 		return nil, nil, errors.New("data file is corrupted: book is missing or null, want an object")
 	}
-	if len(f.Book.Entries) > maxEntries {
-		return nil, nil, fmt.Errorf("data file is corrupted: entry count %d exceeds limit %d", len(f.Book.Entries), maxEntries)
+	if len(f.Book.Entries) == 0 {
+		return nil, nil, errors.New("data file is corrupted: book.entries is missing, want an array or null")
 	}
-	for i, e := range f.Book.Entries {
+	var book Book
+	if err := json.Unmarshal(f.Book.Entries, &book.Entries); err != nil {
+		return nil, nil, fmt.Errorf("data file is corrupted: %w", err)
+	}
+	if len(book.Entries) > maxEntries {
+		return nil, nil, fmt.Errorf("data file is corrupted: entry count %d exceeds limit %d", len(book.Entries), maxEntries)
+	}
+	for i, e := range book.Entries {
 		if err := validateEntry(i, e); err != nil {
 			return nil, nil, err
 		}
 	}
-	entries, err := normalizeEntries(f.Book.Entries)
+	entries, err := normalizeEntries(book.Entries)
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := validateAggregateLimits(entries); err != nil {
 		return nil, nil, err
 	}
-	f.Book.Entries = entries
-	return f.Book, raw, nil
+	book.Entries = entries
+	return &book, raw, nil
 }
 
 // normalizeEntries folds every entry through the consolidation rules
